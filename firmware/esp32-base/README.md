@@ -1,7 +1,7 @@
 # esp32-base — Devastator motor + IMU node
 
-Firmware for the ESP32-S3 that owns the Devastator's actuators and inertial sensing. Today it is a
-bench smoke test for the IMU; it grows into the micro-ROS node (`/cmd_vel` in, `/imu` and
+Firmware for the ESP32-S3 that owns the Devastator's actuators and inertial sensing. Today it is two
+bench tests, one for the IMU and one for the motors; it grows into the micro-ROS node (`/cmd_vel` in, `/imu` and
 `/wheel_odom` out) in Phase 2 M3.
 
 ## Hardware
@@ -40,10 +40,14 @@ Avoid: 43/44 (UART0, the micro-ROS link), 19/20 (native USB), 0/3/45/46 (strappi
 ## Build and flash
 
 ```bash
-pio run                    # build
-pio run -t upload          # flash over native USB
-pio device monitor         # serial console, 115200
+pio run -e motor_test -t upload   # motor bench test (the default target)
+pio run -e imu_test -t upload     # BNO055 bench test
+pio device monitor                # serial console, 115200
 ```
+
+The motor test idles at power-up. Keys on the console: `l` left track, `r` right track, `b` both,
+`+` and `-` change duty (10 to 60%), and any key during a run stops both tracks. Each run is forward
+2s, stop 1s, reverse 2s. Flash with the motor switch off, and test with the robot on blocks.
 
 Linux needs serial access: add yourself to `dialout`, or a scoped udev rule such as
 `SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", OWNER="<user>", GROUP="dialout", MODE="0660"`.
@@ -53,3 +57,6 @@ Linux needs serial access: add yourself to `dialout`, or a scoped udev rule such
 - 2026-11-15: BNO055 verified end to end. Fused heading/roll/pitch track motion, magnetometer
   calibrates to 3 with a figure-8, under 0.15° drift at rest over 70s. Calibration offsets are not
   yet persisted (the BNO055 forgets them at power-off); that lands with the micro-ROS node.
+- 2026-11-22: motor test passed on the bench. Each track and both together run forward and reverse
+  at 30% duty through the MDD10A, with the directions correct on both sides and no inversion.
+  Current under load is not yet measured.
