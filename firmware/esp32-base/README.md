@@ -1,8 +1,8 @@
 # esp32-base — Devastator motor + IMU node
 
-Firmware for the ESP32-S3 that owns the Devastator's actuators and inertial sensing. Today it is two
-bench tests, one for the IMU and one for the motors; it grows into the micro-ROS node (`/cmd_vel` in, `/imu` and
-`/wheel_odom` out) in Phase 2 M3.
+Firmware for the ESP32-S3 that owns the Devastator's actuators and inertial sensing. It holds two
+bench tests, one for the IMU and one for the motors, and `base_node`, the micro-ROS node that puts the
+ESP32 on the ROS 2 graph (Phase 2 M3: `/cmd_vel` in, `/imu` out, motors still held off).
 
 ## Hardware
 
@@ -42,6 +42,7 @@ Avoid: 43/44 (UART0, the micro-ROS link), 19/20 (native USB), 0/3/45/46 (strappi
 ```bash
 pio run -e motor_test -t upload   # motor bench test (the default target)
 pio run -e imu_test -t upload     # BNO055 bench test
+pio run -e base_node -t upload    # micro-ROS node (see below)
 pio device monitor                # serial console, 115200
 ```
 
@@ -52,6 +53,50 @@ The motor test idles at power-up. Keys on the console: `l` left track, `r` right
 Linux needs serial access: add yourself to `dialout`, or a scoped udev rule such as
 `SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", OWNER="<user>", GROUP="dialout", MODE="0660"`.
 
+## micro-ROS node (`base_node`)
+
+The ESP32 does not run full ROS 2. It runs micro-ROS, which speaks a compact serial protocol to a
+**micro-ROS agent** on the computer it is plugged into. The agent creates the real ROS 2 node on the
+ESP32's behalf, so the rest of the graph sees `/devastator_base` like any other node.
+
+| Setting | Value | Where |
+|---|---|---|
+| Node name | `devastator_base` | `base_node.cpp` |
+| Publishes | `/imu` (`sensor_msgs/Imu`), 50 Hz, best effort | `base_node.cpp` |
+| Subscribes | `/cmd_vel` (`geometry_msgs/Twist`), best effort | `base_node.cpp` |
+| ROS domain | 10, chosen by the firmware, not by the agent | `ROS_DOMAIN` |
+| Transport | UART bridge port, 921600 baud | `AGENT_BAUD`, and the agent's `-b` |
+| Dead man | a command older than 300 ms counts as stop | `CMD_TIMEOUT_MS` |
+
+In M3 the motor pins are held low for the whole program. A `/cmd_vel` message is recorded and
+reported on the console, and nothing moves. Driving the tracks is M4.
+
+**Run the agent** on the host that has the UART bridge port plugged in, from the repo root:
+
+```bash
+MCU_PORT=/dev/serial/by-id/usb-1a86_USB_Single_Serial_<serial>-if00 docker compose up -d micro-ros-agent
+docker compose run --rm -T ros2 ros2 node list     # expect /devastator_base
+```
+
+**Status console** on the native USB port, one line a second:
+
+```
+agent: connected         | imu ok cal 3/3/3/3 sent 1200 | cmd_vel 44 seen, stale (last v=0.25 w=-0.50)
+```
+
+The node keeps checking the agent and rebuilds its ROS entities when the agent comes back, so the
+agent and the board can start in either order.
+
+**Build notes.**
+
+- The first build compiles the micro-ROS client library from source and takes several minutes.
+- This target pins `platform = espressif32@6.13.0`. The micro-ROS build script fails on platform
+  8.0.0, which the two bench targets use. The library is pinned to a commit for the same reason.
+- The build script expects PlatformIO's Python environment at `~/.platformio/penv`. A PlatformIO
+  installed with `uv tool` or `pipx` has none, so link it once:
+  `ln -s ~/.local/share/uv/tools/platformio ~/.platformio/penv`
+- Do not name a global `link`. It collides with the POSIX `link()` function.
+
 ## Status
 
 - 2026-11-15: BNO055 verified end to end. Fused heading/roll/pitch track motion, magnetometer
@@ -60,3 +105,8 @@ Linux needs serial access: add yourself to `dialout`, or a scoped udev rule such
 - 2026-11-22: motor test passed on the bench. Each track and both together run forward and reverse
   at 30% duty through the MDD10A, with the directions correct on both sides and no inversion.
   Current under load is not yet measured.
+- 2026-11-27: `base_node` joins the graph. With the agent on caliban, `/devastator_base` shows in
+  `ros2 node list` in domain 10 with `/imu` and `/cmd_vel`. A 10 Hz `/cmd_vel` test was received
+  message for message, and the dead man reported quiet 300 ms after the last one. `/imu` is NOT yet
+  verified: the BNO055 did not answer on I2C that day, with `imu_test` finding an empty bus too,
+  so it is a wiring fault and not this firmware. Not yet run with the agent on hyperion.

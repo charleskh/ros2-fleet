@@ -1,0 +1,244 @@
+// micro-ROS node for the Devastator base (Phase 2, milestone 3).
+//
+// What it does: joins the ROS 2 graph as `devastator_base`, publishes the BNO055 on /imu, and
+// listens on /cmd_vel. What it does NOT do yet: move. The motor pins are held low for the whole
+// program. Driving the tracks from /cmd_vel is milestone 4.
+//
+// Two serial links, one per USB-C port:
+//   Serial   native USB      human-readable status, and flashing
+//   Serial0  UART bridge     the micro-ROS transport to the agent
+// They are split so that a reset or a reflash, which makes the native USB device vanish and
+// come back, never takes the agent's serial device away with it.
+#include <Arduino.h>
+#include <Wire.h>
+#include <Adafruit_Sensor.h>
+#include <Adafruit_BNO055.h>
+
+#include <micro_ros_platformio.h>
+#include <rcl/rcl.h>
+#include <rclc/rclc.h>
+#include <rclc/executor.h>
+#include <rmw_microros/rmw_microros.h>
+#include <sensor_msgs/msg/imu.h>
+#include <geometry_msgs/msg/twist.h>
+
+constexpr int PIN_SDA = 41;
+constexpr int PIN_SCL = 42;
+constexpr int MOTOR_PINS[] = {4, 5, 6, 7};  // PWM1, DIR1, PWM2, DIR2
+
+constexpr uint32_t AGENT_BAUD = 921600;  // a 50 Hz Imu stream does not fit in 115200
+constexpr size_t ROS_DOMAIN = 10;        // must match ROS_DOMAIN_ID in docker-compose.yml
+constexpr uint32_t IMU_PERIOD_MS = 20;   // 50 Hz; the BNO055 fuses at 100 Hz
+constexpr uint32_t CMD_TIMEOUT_MS = 300; // dead man: a command older than this counts as "stop"
+constexpr float DEG_TO_RAD_F = 0.017453292f;
+
+Adafruit_BNO055 bno(55, 0x28, &Wire);
+bool imuOk = false;
+
+rcl_allocator_t allocator;
+rclc_support_t support;
+rcl_node_t node;
+rcl_publisher_t imuPub;
+rcl_subscription_t cmdSub;
+rcl_timer_t imuTimer;
+rclc_executor_t executor;
+
+sensor_msgs__msg__Imu imuMsg;
+geometry_msgs__msg__Twist cmdMsg;
+char frameId[] = "imu_link";
+
+// The agent can start after the board, restart, or have its cable pulled. The node therefore
+// treats the connection as a state it keeps checking, not as something set up once in setup().
+enum class Link { WaitingForAgent, AgentFound, Connected, Lost };
+Link agentLink = Link::WaitingForAgent;
+
+uint32_t imuSent = 0;
+uint32_t cmdSeen = 0;
+uint32_t lastCmdMs = 0;
+float cmdLinear = 0.0f;
+float cmdAngular = 0.0f;
+bool cmdFresh = false;
+
+// Runs on the executor every IMU_PERIOD_MS. Three short I2C reads, then one publish.
+void onImuTimer(rcl_timer_t* timer, int64_t /*lastCallNs*/) {
+  if (timer == nullptr || !imuOk) return;
+
+  const imu::Quaternion q = bno.getQuat();
+  const imu::Vector<3> gyro = bno.getVector(Adafruit_BNO055::VECTOR_GYROSCOPE);       // deg/s
+  const imu::Vector<3> accel = bno.getVector(Adafruit_BNO055::VECTOR_ACCELEROMETER);  // m/s^2
+
+  // Stamp with the agent's clock, synced when the session opened, so the message lines up
+  // with everything else in the graph. Before the first sync this is zero.
+  const int64_t now = rmw_uros_epoch_nanos();
+  imuMsg.header.stamp.sec = static_cast<int32_t>(now / 1000000000LL);
+  imuMsg.header.stamp.nanosec = static_cast<uint32_t>(now % 1000000000LL);
+
+  imuMsg.orientation.w = q.w();
+  imuMsg.orientation.x = q.x();
+  imuMsg.orientation.y = q.y();
+  imuMsg.orientation.z = q.z();
+  imuMsg.angular_velocity.x = gyro.x() * DEG_TO_RAD_F;
+  imuMsg.angular_velocity.y = gyro.y() * DEG_TO_RAD_F;
+  imuMsg.angular_velocity.z = gyro.z() * DEG_TO_RAD_F;
+  // sensor_msgs/Imu wants the raw accelerometer, gravity included, not the gravity-free vector.
+  imuMsg.linear_acceleration.x = accel.x();
+  imuMsg.linear_acceleration.y = accel.y();
+  imuMsg.linear_acceleration.z = accel.z();
+
+  if (rcl_publish(&imuPub, &imuMsg, nullptr) == RCL_RET_OK) imuSent++;
+}
+
+// Runs on the executor for each /cmd_vel message. Milestone 3 only records it.
+void onCmdVel(const void* msgIn) {
+  const auto* msg = static_cast<const geometry_msgs__msg__Twist*>(msgIn);
+  cmdLinear = static_cast<float>(msg->linear.x);
+  cmdAngular = static_cast<float>(msg->angular.z);
+  lastCmdMs = millis();
+  cmdSeen++;
+}
+
+bool createEntities() {
+  allocator = rcl_get_default_allocator();
+
+  // The domain is chosen by the client, not by the agent's environment. Without this the node
+  // lands in domain 0 and nothing on the fleet's domain can see it.
+  rcl_init_options_t options = rcl_get_zero_initialized_init_options();
+  if (rcl_init_options_init(&options, allocator) != RCL_RET_OK) return false;
+  bool ok = rcl_init_options_set_domain_id(&options, ROS_DOMAIN) == RCL_RET_OK &&
+            rclc_support_init_with_options(&support, 0, nullptr, &options, &allocator) == RCL_RET_OK;
+  rcl_init_options_fini(&options);
+  if (!ok) return false;
+
+  if (rclc_node_init_default(&node, "devastator_base", "", &support) != RCL_RET_OK) return false;
+
+  // Best effort on both: a late IMU sample or a late velocity command is worse than a lost one.
+  if (rclc_publisher_init_best_effort(&imuPub, &node,
+                                      ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, Imu),
+                                      "imu") != RCL_RET_OK)
+    return false;
+  if (rclc_subscription_init_best_effort(&cmdSub, &node,
+                                         ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist),
+                                         "cmd_vel") != RCL_RET_OK)
+    return false;
+  if (rclc_timer_init_default(&imuTimer, &support, RCL_MS_TO_NS(IMU_PERIOD_MS), onImuTimer) !=
+      RCL_RET_OK)
+    return false;
+
+  // Two handles: the timer and the subscription.
+  executor = rclc_executor_get_zero_initialized_executor();
+  if (rclc_executor_init(&executor, &support.context, 2, &allocator) != RCL_RET_OK) return false;
+  if (rclc_executor_add_timer(&executor, &imuTimer) != RCL_RET_OK) return false;
+  if (rclc_executor_add_subscription(&executor, &cmdSub, &cmdMsg, &onCmdVel, ON_NEW_DATA) !=
+      RCL_RET_OK)
+    return false;
+
+  rmw_uros_sync_session(1000);  // fetch the agent's clock for the header stamps
+  return true;
+}
+
+void destroyEntities() {
+  // The agent is gone, so do not wait for it to acknowledge each teardown.
+  rmw_context_t* rmw = rcl_context_get_rmw_context(&support.context);
+  (void)rmw_uros_set_context_entity_destroy_session_timeout(rmw, 0);
+
+  (void)rcl_publisher_fini(&imuPub, &node);
+  (void)rcl_subscription_fini(&cmdSub, &node);
+  (void)rcl_timer_fini(&imuTimer);
+  (void)rclc_executor_fini(&executor);
+  (void)rcl_node_fini(&node);
+  (void)rclc_support_fini(&support);
+}
+
+const char* linkName() {
+  switch (agentLink) {
+    case Link::WaitingForAgent: return "waiting for agent";
+    case Link::AgentFound: return "agent found";
+    case Link::Connected: return "connected";
+    default: return "agent lost";
+  }
+}
+
+void printStatus() {
+  uint8_t sys = 0, gyro = 0, accel = 0, mag = 0;
+  if (imuOk) bno.getCalibration(&sys, &gyro, &accel, &mag);
+  Serial.printf("agent: %-17s | imu %s cal %u/%u/%u/%u sent %lu | cmd_vel %lu seen, %s",
+                linkName(), imuOk ? "ok" : "MISSING", sys, gyro, accel, mag,
+                static_cast<unsigned long>(imuSent), static_cast<unsigned long>(cmdSeen),
+                cmdFresh ? "FRESH" : "stale");
+  if (cmdSeen) Serial.printf(" (last v=%.2f w=%.2f)", cmdLinear, cmdAngular);
+  Serial.println();
+}
+
+void setup() {
+  // Outputs low before anything else, so the driver never sees a floating or high pin.
+  for (int pin : MOTOR_PINS) {
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, LOW);
+  }
+
+  Serial.begin(115200);
+  Serial.setTxTimeoutMs(0);  // on the robot nothing reads this port; never block on it
+  delay(2000);               // give the USB console time to attach
+
+  Wire.begin(PIN_SDA, PIN_SCL);
+  Wire.setTimeOut(100);  // BNO055 clock-stretches; be patient
+  imuOk = bno.begin();
+  if (imuOk) bno.setExtCrystalUse(true);
+  Serial.println(imuOk ? "BNO055 OK" : "BNO055 not detected at 0x28: /imu will stay silent");
+
+  imuMsg.header.frame_id.data = frameId;
+  imuMsg.header.frame_id.size = strlen(frameId);
+  imuMsg.header.frame_id.capacity = sizeof(frameId);
+  // Covariances stay all zero, which the message definition reads as "unknown".
+
+  Serial0.begin(AGENT_BAUD);
+  set_microros_serial_transports(Serial0);
+  Serial.println("devastator_base: motors held off (M3). Waiting for the micro-ROS agent.");
+}
+
+void loop() {
+  static uint32_t lastPingMs = 0;
+  static uint32_t lastStatusMs = 0;
+  const uint32_t nowMs = millis();
+
+  switch (agentLink) {
+    case Link::WaitingForAgent:
+      if (nowMs - lastPingMs >= 500) {
+        lastPingMs = nowMs;
+        if (rmw_uros_ping_agent(100, 1) == RMW_RET_OK) agentLink = Link::AgentFound;
+      }
+      break;
+    case Link::AgentFound:
+      if (createEntities()) {
+        agentLink = Link::Connected;
+      } else {
+        destroyEntities();
+        agentLink = Link::WaitingForAgent;
+      }
+      break;
+    case Link::Connected:
+      if (nowMs - lastPingMs >= 1000) {
+        lastPingMs = nowMs;
+        if (rmw_uros_ping_agent(100, 3) != RMW_RET_OK) agentLink = Link::Lost;
+      }
+      if (agentLink == Link::Connected) rclc_executor_spin_some(&executor, RCL_MS_TO_NS(5));
+      break;
+    case Link::Lost:
+      destroyEntities();
+      agentLink = Link::WaitingForAgent;
+      break;
+  }
+
+  // Dead man: a command only counts while it is recent AND the agent is still there.
+  const bool fresh =
+      agentLink == Link::Connected && cmdSeen > 0 && (millis() - lastCmdMs) < CMD_TIMEOUT_MS;
+  if (fresh != cmdFresh) {
+    cmdFresh = fresh;
+    Serial.println(fresh ? "cmd_vel: commands arriving" : "cmd_vel: went quiet, would stop");
+  }
+
+  if (nowMs - lastStatusMs >= 1000) {
+    lastStatusMs = nowMs;
+    printStatus();
+  }
+}

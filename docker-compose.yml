@@ -68,9 +68,6 @@ services:
     tty: true
     command: bash
 
-    # --- ESP32 / serial, for motor control later ---
-    # devices:
-    #   - /dev/ttyUSB0:/dev/ttyUSB0
 
   # --- M5: one-command bring-up of the WHOLE perception graph (hyperion ONLY) ---
   # `docker compose up bringup` starts camera + TRT detector + foxglove_bridge together, via the
@@ -112,3 +109,22 @@ services:
     devices:
       - /dev/video0:/dev/video0        # the IMX219 sensor node
     entrypoint: ["/usr/local/bin/bringup-entrypoint.sh"]
+
+  # --- Phase 2 M3: the micro-ROS agent, the bridge between the ESP32 and the ROS 2 graph ---
+  # The ESP32 does not speak full DDS. It speaks a compact serial protocol (XRCE-DDS) to this
+  # agent, and the agent creates the real DDS node on its behalf. Run it on whichever host has
+  # the ESP32's UART-bridge port plugged in:
+  #   MCU_PORT=/dev/serial/by-id/<the bridge> docker compose up micro-ros-agent
+  # The baud rate must match AGENT_BAUD in firmware/esp32-base/src/base_node.cpp.
+  # ROS_DOMAIN_ID is deliberately absent: the firmware chooses the domain (ROS_DOMAIN there),
+  # and the agent creates the node in whatever domain the client asks for.
+  micro-ros-agent:
+    image: microros/micro-ros-agent:humble
+    network_mode: host                 # cross-machine ROS2 discovery, same as every service here
+    ipc: host                          # FastDDS SHM transport to same-host containers (see ros2 svc)
+    restart: unless-stopped            # come back after a crash or reboot, like bringup
+    environment:
+      - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+    devices:
+      - ${MCU_PORT:-/dev/devastator-mcu}:/dev/mcu
+    command: serial --dev /dev/mcu -b 921600
