@@ -158,6 +158,24 @@ const char* linkName() {
   }
 }
 
+// Console output must never hold up the node. When no program on the host is reading the native
+// USB port, its transmit buffer fills, and an ordinary print then stalls the whole loop: no
+// pings, no publishes, and the agent session dies. This cost M3 an afternoon. So a line is
+// written only if it fits in the free buffer space right now, and is dropped otherwise.
+void logLine(const char* fmt, ...) {
+  char line[200];
+  va_list args;
+  va_start(args, fmt);
+  const int len = vsnprintf(line, sizeof(line) - 1, fmt, args);
+  va_end(args);
+  if (len <= 0) return;
+  size_t n = static_cast<size_t>(len) < sizeof(line) - 1 ? static_cast<size_t>(len) : sizeof(line) - 2;
+  line[n++] = '\n';
+  if (Serial.availableForWrite() >= static_cast<int>(n)) {
+    Serial.write(reinterpret_cast<const uint8_t*>(line), n);
+  }
+}
+
 // The IMU may be plugged in, or its wiring fixed, after the board has started. While it is
 // missing the node probes its address every couple of seconds and brings it up when it answers.
 // A probe is one short I2C transaction; the slow sensor start-up only runs once it succeeds.
@@ -172,11 +190,11 @@ void tryImu() {
   if (at28) {
     imuOk = bno.begin();
     if (imuOk) bno.setExtCrystalUse(true);
-    Serial.println(imuOk ? "BNO055 OK at 0x28" : "0x28 answers but the BNO055 did not start");
+    logLine("%s", imuOk ? "BNO055 OK at 0x28" : "0x28 answers but the BNO055 did not start");
     return;
   }
   // The bus lines rest high. A line reading 0 here is held low: a short to ground or a dead wire.
-  Serial.printf("IMU probe: nothing at 0x28%s | SDA=%d SCL=%d (both should be 1)\n",
+  logLine("IMU probe: nothing at 0x28%s | SDA=%d SCL=%d (both should be 1)",
                 at29 ? ", but a device answers at 0x29 (ADR pin high?)" : "",
                 digitalRead(PIN_SDA), digitalRead(PIN_SCL));
 }
@@ -184,12 +202,11 @@ void tryImu() {
 void printStatus() {
   uint8_t sys = 0, gyro = 0, accel = 0, mag = 0;
   if (imuOk) bno.getCalibration(&sys, &gyro, &accel, &mag);
-  Serial.printf("agent: %-17s | imu %s cal %u/%u/%u/%u sent %lu | cmd_vel %lu seen, %s",
-                linkName(), imuOk ? "ok" : "MISSING", sys, gyro, accel, mag,
-                static_cast<unsigned long>(imuSent), static_cast<unsigned long>(cmdSeen),
-                cmdFresh ? "FRESH" : "stale");
-  if (cmdSeen) Serial.printf(" (last v=%.2f w=%.2f)", cmdLinear, cmdAngular);
-  Serial.println();
+  char last[40] = "";
+  if (cmdSeen) snprintf(last, sizeof(last), " (last v=%.2f w=%.2f)", cmdLinear, cmdAngular);
+  logLine("agent: %-17s | imu %s cal %u/%u/%u/%u sent %lu | cmd_vel %lu seen, %s%s", linkName(),
+          imuOk ? "ok" : "MISSING", sys, gyro, accel, mag, static_cast<unsigned long>(imuSent),
+          static_cast<unsigned long>(cmdSeen), cmdFresh ? "FRESH" : "stale", last);
 }
 
 void setup() {
@@ -200,7 +217,7 @@ void setup() {
   }
 
   Serial.begin(115200);
-  Serial.setTxTimeoutMs(0);  // on the robot nothing reads this port; never block on it
+  Serial.setTxTimeoutMs(0);  // not enough by itself: see logLine()
   delay(2000);               // give the USB console time to attach
 
   Wire.begin(PIN_SDA, PIN_SCL);
@@ -214,7 +231,7 @@ void setup() {
 
   Serial0.begin(AGENT_BAUD);
   set_microros_serial_transports(Serial0);
-  Serial.println("devastator_base: motors held off (M3). Waiting for the micro-ROS agent.");
+  logLine("devastator_base: motors held off (M3). Waiting for the micro-ROS agent.");
 }
 
 void loop() {
@@ -265,7 +282,7 @@ void loop() {
       agentLink == Link::Connected && cmdSeen > 0 && (millis() - lastCmdMs) < CMD_TIMEOUT_MS;
   if (fresh != cmdFresh) {
     cmdFresh = fresh;
-    Serial.println(fresh ? "cmd_vel: commands arriving" : "cmd_vel: went quiet, would stop");
+    logLine("%s", fresh ? "cmd_vel: commands arriving" : "cmd_vel: went quiet, would stop");
   }
 
   if (!imuOk && nowMs - lastImuTryMs >= 2000) {

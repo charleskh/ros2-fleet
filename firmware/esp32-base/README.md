@@ -97,6 +97,23 @@ agent and the board can start in either order.
   `ln -s ~/.local/share/uv/tools/platformio ~/.platformio/penv`
 - Do not name a global `link`. It collides with the POSIX `link()` function.
 
+**Things that will bite again.**
+
+- **Never print to the console with a plain `Serial.print` in this node.** When the native USB port
+  is plugged into a computer but no program is reading it, the port's buffer fills and the print
+  stalls the whole loop. The node then looks alive on the console the moment you attach to it, and
+  dead on the graph the moment you detach. All console output goes through `logLine()`, which
+  drops a line that does not fit.
+- **An agent that restarts forgets the session.** It still answers pings, so a ping is not proof of
+  a live link. The node checks with a clock sync on the session once a second.
+- **After replugging the UART cable, recreate the agent container:**
+  `docker compose up -d --force-recreate micro-ros-agent`. A running container keeps the old device.
+- **One agent per serial port.** A second one splits the bytes and both sessions fail. A killed
+  `docker compose run` can leave its container running, so check `docker ps`.
+- **Opening the native console can reset the board,** depending on how the program sets the DTR and
+  RTS lines. The boot log shows `rst:0x15` when that happened.
+- To watch every frame the agent receives: `AGENT_VERBOSITY=6 docker compose up -d --force-recreate micro-ros-agent`.
+
 ## Status
 
 - 2026-11-15: BNO055 verified end to end. Fused heading/roll/pitch track motion, magnetometer
@@ -110,3 +127,9 @@ agent and the board can start in either order.
   message for message, and the dead man reported quiet 300 ms after the last one. `/imu` is NOT yet
   verified: the BNO055 did not answer on I2C that day, with `imu_test` finding an empty bus too,
   so it is a wiring fault and not this firmware. Not yet run with the agent on hyperion.
+- 2026-11-28: `/imu` verified end to end with the agent on caliban. 50.0 Hz, 4 to 6 ms from stamp
+  to arrival, unit quaternion, 9.80 m/s^2 of gravity at rest. `/cmd_vel` 30 of 30 received and the
+  dead man reported quiet. The node recovers by itself after an agent restart and picks up the IMU
+  if it is connected late. The BNO055 had simply not been wired the day before. Most of the day
+  went on a stall caused by console prints blocking when nothing read the port, now fixed with
+  `logLine()`. Not yet run with the agent on hyperion.
