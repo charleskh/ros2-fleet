@@ -133,3 +133,7 @@ agent and the board can start in either order.
   if it is connected late. The BNO055 had simply not been wired the day before. Most of the day
   went on a stall caused by console prints blocking when nothing read the port, now fixed with
   `logLine()`. Not yet run with the agent on hyperion.
+- 2026-11-28, later: M3 finish line met. With the agent running on hyperion, caliban sees
+  `/devastator_base` and `/imu` across the LAN at 50.0 Hz with 3 to 5 ms from stamp to arrival, and
+  30 of 30 `/cmd_vel` messages went the other way. Still to do on hyperion: a udev symlink
+  (`/dev/devastator-mcu`) so the agent's device name survives a replug.
