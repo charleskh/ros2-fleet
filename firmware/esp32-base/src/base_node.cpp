@@ -158,6 +158,29 @@ const char* linkName() {
   }
 }
 
+// The IMU may be plugged in, or its wiring fixed, after the board has started. While it is
+// missing the node probes its address every couple of seconds and brings it up when it answers.
+// A probe is one short I2C transaction; the slow sensor start-up only runs once it succeeds.
+bool i2cAnswers(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return Wire.endTransmission() == 0;
+}
+
+void tryImu() {
+  const bool at28 = i2cAnswers(0x28);
+  const bool at29 = i2cAnswers(0x29);
+  if (at28) {
+    imuOk = bno.begin();
+    if (imuOk) bno.setExtCrystalUse(true);
+    Serial.println(imuOk ? "BNO055 OK at 0x28" : "0x28 answers but the BNO055 did not start");
+    return;
+  }
+  // The bus lines rest high. A line reading 0 here is held low: a short to ground or a dead wire.
+  Serial.printf("IMU probe: nothing at 0x28%s | SDA=%d SCL=%d (both should be 1)\n",
+                at29 ? ", but a device answers at 0x29 (ADR pin high?)" : "",
+                digitalRead(PIN_SDA), digitalRead(PIN_SCL));
+}
+
 void printStatus() {
   uint8_t sys = 0, gyro = 0, accel = 0, mag = 0;
   if (imuOk) bno.getCalibration(&sys, &gyro, &accel, &mag);
@@ -182,9 +205,7 @@ void setup() {
 
   Wire.begin(PIN_SDA, PIN_SCL);
   Wire.setTimeOut(100);  // BNO055 clock-stretches; be patient
-  imuOk = bno.begin();
-  if (imuOk) bno.setExtCrystalUse(true);
-  Serial.println(imuOk ? "BNO055 OK" : "BNO055 not detected at 0x28: /imu will stay silent");
+  tryImu();
 
   imuMsg.header.frame_id.data = frameId;
   imuMsg.header.frame_id.size = strlen(frameId);
@@ -199,6 +220,7 @@ void setup() {
 void loop() {
   static uint32_t lastPingMs = 0;
   static uint32_t lastStatusMs = 0;
+  static uint32_t lastImuTryMs = 0;
   const uint32_t nowMs = millis();
 
   switch (agentLink) {
@@ -235,6 +257,11 @@ void loop() {
   if (fresh != cmdFresh) {
     cmdFresh = fresh;
     Serial.println(fresh ? "cmd_vel: commands arriving" : "cmd_vel: went quiet, would stop");
+  }
+
+  if (!imuOk && nowMs - lastImuTryMs >= 2000) {
+    lastImuTryMs = nowMs;
+    tryImu();
   }
 
   if (nowMs - lastStatusMs >= 1000) {
