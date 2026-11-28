@@ -22,6 +22,7 @@
 #include <rmw_microros/rmw_microros.h>
 #include <sensor_msgs/msg/imu.h>
 #include <geometry_msgs/msg/twist.h>
+#include "hal/usb_serial_jtag_ll.h"
 
 constexpr int PIN_SDA = 41;
 constexpr int PIN_SCL = 42;
@@ -44,6 +45,7 @@ constexpr float DUTY_MIN = 12.0f;    // percent; below this the tracks do not tu
 constexpr float RAMP_UP = 150.0f;    // percent per second when adding power
 constexpr float RAMP_DOWN = 600.0f;  // percent per second when easing off under command
 constexpr uint32_t DRIVE_TICK_MS = 10;
+constexpr uint32_t REARM_QUIET_MS = 500;  // silence needed before driving again after a lost link
 
 constexpr uint32_t AGENT_BAUD = 921600;  // a 50 Hz Imu stream does not fit in 115200
 constexpr size_t ROS_DOMAIN = 10;        // must match ROS_DOMAIN_ID in docker-compose.yml
@@ -77,6 +79,12 @@ uint32_t lastCmdMs = 0;
 float cmdLinear = 0.0f;
 float cmdAngular = 0.0f;
 bool cmdFresh = false;
+// Re-arm interlock. When the agent link is lost and comes back, a commander that kept sending the
+// whole time must not set the robot moving the instant the link returns. So the node stays
+// disarmed until it has watched the commander go quiet, or send a zero command, while connected.
+bool armed = false;
+uint32_t connectedSinceMs = 0;
+bool zeroSinceConnect = false;
 float dutyLeft = 0.0f;   // signed percent, positive is forward, after ramping
 float dutyRight = 0.0f;
 
@@ -116,6 +124,7 @@ void onCmdVel(const void* msgIn) {
   cmdAngular = static_cast<float>(msg->angular.z);
   lastCmdMs = millis();
   cmdSeen++;
+  if (fabsf(cmdLinear) < 0.001f && fabsf(cmdAngular) < 0.001f) zeroSinceConnect = true;
 }
 
 bool createEntities() {
@@ -244,6 +253,11 @@ void logLine(const char* fmt, ...) {
   line[n++] = '\n';
   if (Serial.availableForWrite() >= static_cast<int>(n)) {
     Serial.write(reinterpret_cast<const uint8_t*>(line), n);
+  } else {
+    // No room, so the line is dropped. Nudge the transmitter anyway: after a long spell with
+    // nobody reading, the port otherwise stays silent even once a reader attaches.
+    usb_serial_jtag_ll_txfifo_flush();
+    usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
   }
 }
 
@@ -279,6 +293,7 @@ void printStatus() {
           linkName(), imuOk ? "ok" : "MISSING", sys, gyro, accel, mag,
           static_cast<unsigned long>(imuSent), static_cast<unsigned long>(cmdSeen),
           cmdFresh ? "FRESH" : "stale", last, dutyLeft, dutyRight);
+  if (agentLink == Link::Connected && !armed) logLine("HELD: release the control to re-arm");
 }
 
 void setup() {
@@ -294,7 +309,9 @@ void setup() {
   stopTracks();
 
   Serial.begin(115200);
-  Serial.setTxTimeoutMs(0);  // not enough by itself: see logLine()
+  // Not 0: this core's write loop counts a timeout down from that value, so 0 wraps around and
+  // a blocked write then hangs for weeks. logLine() never blocks; this is a backstop.
+  Serial.setTxTimeoutMs(10);
   delay(2000);               // give the USB console time to attach
 
   Wire.begin(PIN_SDA, PIN_SCL);
@@ -329,6 +346,8 @@ void loop() {
     case Link::AgentFound:
       if (createEntities()) {
         agentLink = Link::Connected;
+        connectedSinceMs = millis();
+        zeroSinceConnect = false;
       } else {
         destroyEntities();
         agentLink = Link::WaitingForAgent;
@@ -355,9 +374,22 @@ void loop() {
       break;
   }
 
-  // Dead man: a command only counts while it is recent AND the agent is still there.
-  const bool fresh =
-      agentLink == Link::Connected && cmdSeen > 0 && (millis() - lastCmdMs) < CMD_TIMEOUT_MS;
+  // Re-arm interlock: disarm whenever the link is down, arm again only after silence.
+  const uint32_t armNow = millis();
+  if (agentLink != Link::Connected) {
+    armed = false;
+  } else if (!armed) {
+    const bool quiet = armNow - connectedSinceMs >= REARM_QUIET_MS &&
+                       (cmdSeen == 0 || armNow - lastCmdMs >= REARM_QUIET_MS);
+    if (quiet || zeroSinceConnect) {
+      armed = true;
+      logLine("armed: commander was quiet, driving allowed");
+    }
+  }
+
+  // Dead man: a command only counts while it is recent, the agent is there, and the node is armed.
+  const bool fresh = armed && agentLink == Link::Connected && cmdSeen > 0 &&
+                     (millis() - lastCmdMs) < CMD_TIMEOUT_MS;
   if (fresh != cmdFresh) {
     cmdFresh = fresh;
     logLine("%s", fresh ? "cmd_vel: commands arriving" : "cmd_vel: went quiet, tracks stopped");
