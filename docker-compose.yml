@@ -127,4 +127,12 @@ services:
       - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
     devices:
       - ${MCU_PORT:-/dev/devastator-mcu}:/dev/mcu
-    command: serial --dev /dev/mcu -b 921600 -v${AGENT_VERBOSITY:-4}   # 6 logs every frame, for debugging
+    # The agent creates the ROS participant at the moment the ESP32 connects. On a cold boot that
+    # happened 0.1 s before the Jetson's ethernet came up, so the participant had no LAN address
+    # and the node was invisible to every other machine until the agent was restarted. So wait
+    # for a default route first. AGENT_VERBOSITY=6 logs every frame, for debugging.
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        until grep -qE '^\S+\s+00000000\s' /proc/net/route; do sleep 1; done
+        exec /bin/sh /micro-ros_entrypoint.sh serial --dev /dev/mcu -b 921600 -v${AGENT_VERBOSITY:-4}
