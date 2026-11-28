@@ -2,7 +2,7 @@
 
 Firmware for the ESP32-S3 that owns the Devastator's actuators and inertial sensing. It holds two
 bench tests, one for the IMU and one for the motors, and `base_node`, the micro-ROS node that puts the
-ESP32 on the ROS 2 graph (Phase 2 M3: `/cmd_vel` in, `/imu` out, motors still held off).
+ESP32 on the ROS 2 graph and drives the tracks (Phase 2 M3 and M4: `/cmd_vel` in, `/imu` out).
 
 ## Hardware
 
@@ -66,10 +66,31 @@ ESP32's behalf, so the rest of the graph sees `/devastator_base` like any other 
 | Subscribes | `/cmd_vel` (`geometry_msgs/Twist`), best effort | `base_node.cpp` |
 | ROS domain | 10, chosen by the firmware, not by the agent | `ROS_DOMAIN` |
 | Transport | UART bridge port, 921600 baud | `AGENT_BAUD`, and the agent's `-b` |
-| Dead man | a command older than 300 ms counts as stop | `CMD_TIMEOUT_MS` |
+| Dead man | a command older than 300 ms cuts power at once | `CMD_TIMEOUT_MS` |
+| Power cap | 30% of battery voltage, 12% minimum to turn at all | `DUTY_CAP`, `DUTY_MIN` |
+| Ramp | 150 %/s adding power, 600 %/s easing off | `RAMP_UP`, `RAMP_DOWN` |
+| Full-power command | 0.5 m/s forward, 1.0 rad/s turning | `MAX_LINEAR`, `MAX_ANGULAR` |
+| Re-arm | 500 ms of silence after a lost link | `REARM_QUIET_MS` |
 
-In M3 the motor pins are held low for the whole program. A `/cmd_vel` message is recorded and
-reported on the console, and nothing moves. Driving the tracks is M4.
+**Driving.** Forward speed goes to both tracks; turn rate adds to one and takes from the other,
+and a positive `angular.z` turns left. There are no encoders, so the node sets a share of battery
+voltage and does not control true speed. `MAX_LINEAR` and `MAX_ANGULAR` only decide which command
+means full allowed power, and are estimates until the tracks are measured in M5.
+
+**Stopping.** Power is cut on the ESP32 itself, with no ramp, when commands are older than
+300 ms or the agent is lost. After a lost link the node stays disarmed until the commander has
+been quiet for 500 ms or sends a zero command, so a control that was held through the outage
+cannot start the robot the instant the link returns. The console prints `HELD` while it waits.
+
+**Keyboard driving** from caliban:
+
+```bash
+docker compose run --rm ros2 ros2 run teleop_twist_keyboard teleop_twist_keyboard
+```
+
+Hold a key to drive and let go to stop. The tool sends one command per key press, so the first
+press stutters: the tracks start, the dead man stops them during the keyboard's repeat delay,
+then they run. A source that sends at a steady rate, such as a gamepad, does not stutter.
 
 **Run the agent** on the host that has the UART bridge port plugged in, from the repo root:
 
@@ -137,3 +158,9 @@ agent and the board can start in either order.
   `/devastator_base` and `/imu` across the LAN at 50.0 Hz with 3 to 5 ms from stamp to arrival, and
   30 of 30 `/cmd_vel` messages went the other way. Still to do on hyperion: a udev symlink
   (`/dev/devastator-mcu`) so the agent's device name survives a replug.
+- 2026-11-28, M4: the tracks drive from `/cmd_vel`. Tested on blocks with `teleop_twist_keyboard` on
+  caliban through the agent on hyperion. All four directions correct with no inversion. The dead
+  man stopped the tracks with the key held when the agent was stopped and again when hyperion's
+  ethernet was pulled. The 30% cap held against a 9.35 m/s request. The re-arm interlock held the
+  tracks at 0% for 16 s after an agent restart with the key still down, then armed on release.
+  Not yet driven on the floor.
