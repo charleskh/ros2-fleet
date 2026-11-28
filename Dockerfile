@@ -19,6 +19,7 @@ FROM ros:humble-ros-base
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-humble-demo-nodes-cpp \
         ros-humble-demo-nodes-py \
+        ros-humble-teleop-twist-keyboard \
         python3-colcon-common-extensions \
         iputils-ping \
         nano \

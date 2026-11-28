@@ -1,8 +1,9 @@
-// micro-ROS node for the Devastator base (Phase 2, milestone 3).
+// micro-ROS node for the Devastator base (Phase 2, milestones 3 and 4).
 //
 // What it does: joins the ROS 2 graph as `devastator_base`, publishes the BNO055 on /imu, and
-// listens on /cmd_vel. What it does NOT do yet: move. The motor pins are held low for the whole
-// program. Driving the tracks from /cmd_vel is milestone 4.
+// drives the two tracks from /cmd_vel. The tracks only turn while fresh commands keep arriving.
+// When they stop arriving, or the agent goes away, power is cut on the microcontroller itself,
+// because this has to work when the computer above it is the thing that failed.
 //
 // Two serial links, one per USB-C port:
 //   Serial   native USB      human-readable status, and flashing
@@ -24,7 +25,25 @@
 
 constexpr int PIN_SDA = 41;
 constexpr int PIN_SCL = 42;
-constexpr int MOTOR_PINS[] = {4, 5, 6, 7};  // PWM1, DIR1, PWM2, DIR2
+constexpr int PIN_PWM_L = 4, PIN_DIR_L = 5;  // MDD10A PWM1, DIR1: left track
+constexpr int PIN_PWM_R = 6, PIN_DIR_R = 7;  // MDD10A PWM2, DIR2: right track
+constexpr int PWM_CH_L = 0, PWM_CH_R = 1;
+constexpr uint32_t PWM_HZ = 20000;  // above hearing; the MDD10A accepts up to 20 kHz
+constexpr uint8_t PWM_BITS = 8;     // duty 0..255
+// Set true for a side whose track runs backwards on a forward command.
+constexpr bool LEFT_INVERT = false;
+constexpr bool RIGHT_INVERT = false;
+
+// Drive limits. There are no encoders, so the node does not control speed. It sets a share of the
+// battery voltage, and these two figures only decide which command means "full allowed power".
+// They are estimates until the tracks are measured in M5.
+constexpr float MAX_LINEAR = 0.5f;   // m/s on linear.x that asks for full allowed power
+constexpr float MAX_ANGULAR = 1.0f;  // rad/s on angular.z that asks for a full-power pivot
+constexpr float DUTY_CAP = 30.0f;    // percent of battery voltage; the bring-up speed cap
+constexpr float DUTY_MIN = 12.0f;    // percent; below this the tracks do not turn at all
+constexpr float RAMP_UP = 150.0f;    // percent per second when adding power
+constexpr float RAMP_DOWN = 600.0f;  // percent per second when easing off under command
+constexpr uint32_t DRIVE_TICK_MS = 10;
 
 constexpr uint32_t AGENT_BAUD = 921600;  // a 50 Hz Imu stream does not fit in 115200
 constexpr size_t ROS_DOMAIN = 10;        // must match ROS_DOMAIN_ID in docker-compose.yml
@@ -58,6 +77,8 @@ uint32_t lastCmdMs = 0;
 float cmdLinear = 0.0f;
 float cmdAngular = 0.0f;
 bool cmdFresh = false;
+float dutyLeft = 0.0f;   // signed percent, positive is forward, after ramping
+float dutyRight = 0.0f;
 
 // Runs on the executor every IMU_PERIOD_MS. Three short I2C reads, then one publish.
 void onImuTimer(rcl_timer_t* timer, int64_t /*lastCallNs*/) {
@@ -158,6 +179,56 @@ const char* linkName() {
   }
 }
 
+void writeTrack(int channel, int dirPin, float duty, bool invert) {
+  const bool forward = (duty >= 0.0f) != invert;
+  digitalWrite(dirPin, forward ? LOW : HIGH);  // direction first, then power
+  ledcWrite(channel, static_cast<uint32_t>(fabsf(duty) * 255.0f / 100.0f));
+}
+
+// Cut power now. No ramp: this is the dead man's path and the stop path.
+void stopTracks() {
+  dutyLeft = 0.0f;
+  dutyRight = 0.0f;
+  ledcWrite(PWM_CH_L, 0);
+  ledcWrite(PWM_CH_R, 0);
+}
+
+// A track's share of full power, -1..1, as a signed duty. Anything but zero starts at DUTY_MIN,
+// since a smaller duty only makes the motor hum.
+float shareToDuty(float share) {
+  share = constrain(share, -1.0f, 1.0f);
+  if (fabsf(share) < 0.02f) return 0.0f;
+  const float duty = DUTY_MIN + (DUTY_CAP - DUTY_MIN) * fabsf(share);
+  return share > 0.0f ? duty : -duty;
+}
+
+float approach(float current, float target, float dtS) {
+  const bool easingOff = fabsf(target) < fabsf(current) || (target > 0.0f) != (current > 0.0f);
+  const float step = (easingOff ? RAMP_DOWN : RAMP_UP) * dtS;
+  if (fabsf(target - current) <= step) return target;
+  return current + (target > current ? step : -step);
+}
+
+// Differential drive: forward speed goes to both tracks, turn rate adds to one and takes from
+// the other. A positive angular.z turns left, so the right track speeds up.
+void driveTracks(float dtS) {
+  if (!cmdFresh) {
+    stopTracks();
+    return;
+  }
+  float left = cmdLinear / MAX_LINEAR - cmdAngular / MAX_ANGULAR;
+  float right = cmdLinear / MAX_LINEAR + cmdAngular / MAX_ANGULAR;
+  const float biggest = max(fabsf(left), fabsf(right));
+  if (biggest > 1.0f) {  // keep the ratio between the tracks when one would exceed full power
+    left /= biggest;
+    right /= biggest;
+  }
+  dutyLeft = approach(dutyLeft, shareToDuty(left), dtS);
+  dutyRight = approach(dutyRight, shareToDuty(right), dtS);
+  writeTrack(PWM_CH_L, PIN_DIR_L, dutyLeft, LEFT_INVERT);
+  writeTrack(PWM_CH_R, PIN_DIR_R, dutyRight, RIGHT_INVERT);
+}
+
 // Console output must never hold up the node. When no program on the host is reading the native
 // USB port, its transmit buffer fills, and an ordinary print then stalls the whole loop: no
 // pings, no publishes, and the agent session dies. This cost M3 an afternoon. So a line is
@@ -204,17 +275,23 @@ void printStatus() {
   if (imuOk) bno.getCalibration(&sys, &gyro, &accel, &mag);
   char last[40] = "";
   if (cmdSeen) snprintf(last, sizeof(last), " (last v=%.2f w=%.2f)", cmdLinear, cmdAngular);
-  logLine("agent: %-17s | imu %s cal %u/%u/%u/%u sent %lu | cmd_vel %lu seen, %s%s", linkName(),
-          imuOk ? "ok" : "MISSING", sys, gyro, accel, mag, static_cast<unsigned long>(imuSent),
-          static_cast<unsigned long>(cmdSeen), cmdFresh ? "FRESH" : "stale", last);
+  logLine("agent: %-17s | imu %s cal %u/%u/%u/%u sent %lu | cmd_vel %lu seen, %s%s | drive L %+.0f%% R %+.0f%%",
+          linkName(), imuOk ? "ok" : "MISSING", sys, gyro, accel, mag,
+          static_cast<unsigned long>(imuSent), static_cast<unsigned long>(cmdSeen),
+          cmdFresh ? "FRESH" : "stale", last, dutyLeft, dutyRight);
 }
 
 void setup() {
   // Outputs low before anything else, so the driver never sees a floating or high pin.
-  for (int pin : MOTOR_PINS) {
+  for (int pin : {PIN_PWM_L, PIN_DIR_L, PIN_PWM_R, PIN_DIR_R}) {
     pinMode(pin, OUTPUT);
     digitalWrite(pin, LOW);
   }
+  ledcSetup(PWM_CH_L, PWM_HZ, PWM_BITS);
+  ledcSetup(PWM_CH_R, PWM_HZ, PWM_BITS);
+  ledcAttachPin(PIN_PWM_L, PWM_CH_L);
+  ledcAttachPin(PIN_PWM_R, PWM_CH_R);
+  stopTracks();
 
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // not enough by itself: see logLine()
@@ -231,7 +308,7 @@ void setup() {
 
   Serial0.begin(AGENT_BAUD);
   set_microros_serial_transports(Serial0);
-  logLine("devastator_base: motors held off (M3). Waiting for the micro-ROS agent.");
+  logLine("devastator_base: tracks stopped, capped at %.0f%% power. Waiting for the micro-ROS agent.", DUTY_CAP);
 }
 
 void loop() {
@@ -239,6 +316,7 @@ void loop() {
   static uint32_t lastStatusMs = 0;
   static uint32_t lastImuTryMs = 0;
   static uint8_t syncMisses = 0;
+  static uint32_t lastDriveMs = 0;
   const uint32_t nowMs = millis();
 
   switch (agentLink) {
@@ -282,10 +360,22 @@ void loop() {
       agentLink == Link::Connected && cmdSeen > 0 && (millis() - lastCmdMs) < CMD_TIMEOUT_MS;
   if (fresh != cmdFresh) {
     cmdFresh = fresh;
-    logLine("%s", fresh ? "cmd_vel: commands arriving" : "cmd_vel: went quiet, would stop");
+    logLine("%s", fresh ? "cmd_vel: commands arriving" : "cmd_vel: went quiet, tracks stopped");
   }
 
-  if (!imuOk && nowMs - lastImuTryMs >= 2000) {
+  // Runs every pass, straight after the dead man check above, so a stale command or a lost agent
+  // cuts power on the next pass of the loop.
+  const uint32_t driveNow = millis();
+  if (!cmdFresh) {
+    stopTracks();
+    lastDriveMs = driveNow;
+  } else if (driveNow - lastDriveMs >= DRIVE_TICK_MS) {
+    driveTracks((driveNow - lastDriveMs) / 1000.0f);
+    lastDriveMs = driveNow;
+  }
+
+  // Starting the IMU takes about a second, so never do it while the tracks have power.
+  if (!imuOk && !cmdFresh && nowMs - lastImuTryMs >= 2000) {
     lastImuTryMs = nowMs;
     tryImu();
   }
