@@ -127,4 +127,4 @@ services:
       - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
     devices:
       - ${MCU_PORT:-/dev/devastator-mcu}:/dev/mcu
-    command: serial --dev /dev/mcu -b 921600
+    command: serial --dev /dev/mcu -b 921600 -v${AGENT_VERBOSITY:-4}   # 6 logs every frame, for debugging

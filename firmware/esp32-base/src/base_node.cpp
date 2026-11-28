@@ -221,6 +221,7 @@ void loop() {
   static uint32_t lastPingMs = 0;
   static uint32_t lastStatusMs = 0;
   static uint32_t lastImuTryMs = 0;
+  static uint8_t syncMisses = 0;
   const uint32_t nowMs = millis();
 
   switch (agentLink) {
@@ -239,9 +240,17 @@ void loop() {
       }
       break;
     case Link::Connected:
+      // A ping is not enough here. An agent that restarted answers pings but has forgotten this
+      // session, and silently drops everything sent on it. A clock sync is a request made ON the
+      // session, so it only succeeds while the agent still knows us. It also keeps the header
+      // stamps aligned with the agent's clock.
       if (nowMs - lastPingMs >= 1000) {
         lastPingMs = nowMs;
-        if (rmw_uros_ping_agent(100, 3) != RMW_RET_OK) agentLink = Link::Lost;
+        syncMisses = (rmw_uros_sync_session(100) == RMW_RET_OK) ? 0 : syncMisses + 1;
+        if (syncMisses >= 3) {
+          syncMisses = 0;
+          agentLink = Link::Lost;
+        }
       }
       if (agentLink == Link::Connected) rclc_executor_spin_some(&executor, RCL_MS_TO_NS(5));
       break;
