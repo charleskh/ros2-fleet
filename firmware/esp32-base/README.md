@@ -82,15 +82,23 @@ means full allowed power, and are estimates until the tracks are measured in M5.
 been quiet for 500 ms or sends a zero command, so a control that was held through the outage
 cannot start the robot the instant the link returns. The console prints `HELD` while it waits.
 
-**Keyboard driving** from caliban:
+**Keyboard driving** from caliban, with W, A, S, D or the arrow keys:
 
 ```bash
-docker compose run --rm ros2 ros2 run teleop_twist_keyboard teleop_twist_keyboard
+docker compose run --rm ros2 python3 teleop_wasd.py
 ```
 
-Hold a key to drive and let go to stop. The tool sends one command per key press, so the first
-press stutters: the tracks start, the dead man stops them during the keyboard's repeat delay,
-then they run. A source that sends at a steady rate, such as a gamepad, does not stutter.
+Hold a key to drive and let go to stop. Space stops at once, 1 to 5 set the speed (it starts on
+3, which is 60% of the allowed power), and Ctrl-C quits. `ros2_ws/teleop_wasd.py` sends at a
+steady 20 Hz while a key is down, so the tracks do not stutter. A terminal never reports a key
+being released, so the node infers it from silence: a single tap drives for 0.6 s, and a held key
+stops about 0.1 s after it is let go. Pass `--tap 0.8` if your keyboard waits longer than 0.6 s
+before it starts repeating.
+
+The stock tool still works: `docker compose run --rm ros2 ros2 run teleop_twist_keyboard
+teleop_twist_keyboard`, on the keys I, J, L and comma. It sends one command per key press, so the
+first press stutters: the tracks start, the dead man stops them during the keyboard's repeat
+delay, then they run.
 
 **Run the agent** on the host that has the UART bridge port plugged in, from the repo root:
 
@@ -131,6 +139,18 @@ agent and the board can start in either order.
   `docker compose up -d --force-recreate micro-ros-agent`. A running container keeps the old device.
 - **One agent per serial port.** A second one splits the bytes and both sessions fail. A killed
   `docker compose run` can leave its container running, so check `docker ps`.
+- **Never point a newer ROS2 at this graph.** caliban's native install is `lyrical`, and its `ros2`
+  command line crashes the Humble agent on sight with `fastcdr NotEnoughMemoryException`. The agent
+  restarts itself, then crashes again for as long as the tool is running. Use the `ros2` compose
+  service for everything on domain 10.
+- **A Wi-Fi hop hides the robot.** hyperion is on Wi-Fi (10.0.0.221) and the house has four radios
+  on one network name. When it hopped between them the agent kept running but announced itself on
+  loopback only, so caliban saw no node while hyperion still saw `/devastator_base` at 50 Hz.
+  Restarting the agent brings it back. The connection is now pinned to one radio with
+  `802-11-wireless.bssid`, and power save is off. If the node vanishes again, check
+  `journalctl -u wpa_supplicant | grep CTRL-EVENT-CONNECTED` on hyperion first.
+- **Two USB-C sockets on the ESP32.** The agent talks over the UART one. On the native one the
+  board shows up as "USB JTAG/serial debug unit" and the agent container fails to start.
 - **Opening the native console can reset the board,** depending on how the program sets the DTR and
   RTS lines. The boot log shows `rst:0x15` when that happened.
 - To watch every frame the agent receives: `AGENT_VERBOSITY=6 docker compose up -d --force-recreate micro-ros-agent`.
