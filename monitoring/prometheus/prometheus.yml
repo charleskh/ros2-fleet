@@ -48,8 +48,8 @@ scrape_configs:
           role: vehicle
           node: yolo_detector
 
-  # The Devastator base: traction battery voltage and the speed being commanded. Served by the
-  # base-exporter service on hyperion, which reads the ESP32's /battery and /cmd_vel topics.
+  # The Devastator base: both battery packs and the speed being commanded. Served by the
+  # base-exporter service on hyperion, which reads the ESP32's battery topics and /cmd_vel.
   - job_name: base
     static_configs:
       - targets: ["hyperion:9810"]

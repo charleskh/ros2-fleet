@@ -26,7 +26,8 @@ ESP32 on the ROS 2 graph and drives the tracks (Phase 2 M3 and M4: `/cmd_vel` in
 | MDD10A PWM1, DIR1 (left track) | 4, 5 | adjacent on one header row |
 | MDD10A PWM2, DIR2 (right track) | 6, 7 | adjacent; MDD10A GND to ESP32 GND |
 | BNO055 SDA, SCL | 41, 42 | adjacent, bottom row |
-| Battery sense (100k / 47k divider) | 1 | ADC1; 8.4V full pack reads ~2.7V |
+| Traction battery sense (100k / 47k divider) | 1 | ADC1; 8.4V full pack reads ~2.7V |
+| Compute battery sense (100k / 18k divider) | 8 | ADC1; 16.8V full pack reads ~2.6V. **Not wired yet** |
 
 Avoid: 43/44 (UART0, the micro-ROS link), 19/20 (native USB), 0/3/45/46 (strapping), 2 (IO2 LED),
 48 (RGB LED), 35–37 (octal PSRAM), 38–40 (SD card).
@@ -63,7 +64,7 @@ ESP32's behalf, so the rest of the graph sees `/devastator_base` like any other 
 |---|---|---|
 | Node name | `devastator_base` | `base_node.cpp` |
 | Publishes | `/imu` (`sensor_msgs/Imu`), 50 Hz, best effort | `base_node.cpp` |
-| Publishes | `/battery` (`sensor_msgs/BatteryState`), 1 Hz, best effort | `base_node.cpp` |
+| Publishes | `/battery/traction` and `/battery/compute` (`sensor_msgs/BatteryState`), 1 Hz, best effort | `base_node.cpp` |
 | Subscribes | `/cmd_vel` (`geometry_msgs/Twist`), best effort | `base_node.cpp` |
 | ROS domain | 10, chosen by the firmware, not by the agent | `ROS_DOMAIN` |
 | Transport | UART bridge port, 921600 baud | `AGENT_BAUD`, and the agent's `-b` |
@@ -78,19 +79,33 @@ and a positive `angular.z` turns left. There are no encoders, so the node sets a
 voltage and does not control true speed. `MAX_LINEAR` and `MAX_ANGULAR` only decide which command
 means full allowed power, and are estimates until the tracks are measured in M5.
 
-**Battery.** The traction pack's voltage is read on GPIO1 through the 100k / 47k divider and
-published on `/battery` once a second. The divider sits after the track power switch, so with the
-switch off the message says the pack is not present. The percentage is a rough figure from resting
-voltage (6.6 V empty, 8.4 V full) and reads low while the tracks pull current. The console prints
-`LOW` under 7.0 V and `EMPTY` under 6.6 V. Nothing cuts the motors at low voltage yet: that waits
-until the reading has been checked against a multimeter.
+**Batteries.** There are two packs, and neither has a cutoff of its own.
 
-To calibrate, measure the pack with a multimeter, compare it with the console's `battery:` line,
-and set `BATT_TRIM` in `base_node.cpp` to multimeter divided by console. It is 1.0 until then.
+| Pack | Feeds | Cells | Full | Low (3.5 V a cell) | Empty (3.3 V a cell) | Divider | Pin | Topic |
+|---|---|---|---|---|---|---|---|---|
+| Traction, 2500 mAh | motor driver | 2 | 8.4 V | 7.0 V | 6.6 V | 100k / 47k | GPIO1 | `/battery/traction` |
+| Compute, 5000 mAh | Jetson barrel jack | 4 | 16.8 V | 14.0 V | 13.2 V | 100k / 18k | GPIO8 | `/battery/compute` |
 
-The `base-exporter` service on hyperion (`ros2_ws/base_exporter.py`) turns `/battery` and `/cmd_vel`
-into Prometheus metrics on `:9810`, which feed the three panels in the bottom row of the Grafana
-dashboard.
+Each divider has its large resistor at the battery end, so the wire to the logic board cannot carry
+real current. The traction divider sits after the track power switch, so with the switch off that
+pack is reported as not present. The compute pack reads as not present until its divider is wired.
+
+The compute pack matters more. The Jetson keeps running until its input falls under about 9 V,
+which is 2.25 V a cell on four cells, far past the point that ruins a lithium polymer pack. Keep a
+balance-lead alarm on it as well, because the alarm works when the software does not.
+
+The percentage is a rough figure from resting voltage and reads low while a pack is working. The
+console prints `LOW` and `EMPTY` per pack. Nothing cuts the motors or shuts the Jetson down at low
+voltage yet: that waits until each reading has been checked against a multimeter.
+
+To calibrate a pack, measure it with a multimeter, compare with its `battery` line on the console,
+and set its `trim` in the `packs` table in `base_node.cpp` to multimeter divided by console. Both
+are 1.0 until then. If a divider is built from other resistors, change that pack's `divider` to
+(top + bottom) / bottom. Keep the pin under 2.9 V at a full pack.
+
+The `base-exporter` service on hyperion (`ros2_ws/base_exporter.py`) turns the two battery topics
+and `/cmd_vel` into Prometheus metrics on `:9810`, which feed the three panels in the bottom row of
+the Grafana dashboard. The battery panels show volts per cell, so one set of limits fits both packs.
 
 **Stopping.** Power is cut on the ESP32 itself, with no ramp, when commands are older than
 300 ms or the agent is lost. After a lost link the node stays disarmed until the commander has
@@ -233,7 +248,7 @@ driven while the board resets.
   motors' 6 V rating. First floor driving, over Wi-Fi with the Ethernet cable out. Flashed in
   place on the robot through the UART bridge port, with no cable moved (see "Flashing on the
   robot").
-- 2026-11-29: battery voltage on `/battery`, with the exporter and dashboard panels. Built, and
-  the exporter passes its tests against fake messages, but **not flashed and not run on the
-  robot**. Unproven until then: the ADC reading itself, the `BatteryState` message leaving the
-  ESP32, and `BATT_TRIM`.
+- 2026-11-29: both packs' voltage on `/battery/traction` and `/battery/compute`, with the exporter
+  and dashboard panels. Built, and the exporter passes its tests against fake messages, but **not
+  flashed and not run on the robot**, and the compute divider is not wired. Unproven until then:
+  the ADC readings, the `BatteryState` messages leaving the ESP32, and both `trim` values.

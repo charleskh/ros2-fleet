@@ -7,7 +7,7 @@
     "m6"
   ],
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "editable": true,
   "refresh": "5s",
   "time": {
@@ -856,8 +856,8 @@
     {
       "id": 14,
       "type": "stat",
-      "title": "Traction battery",
-      "description": "Two cell pack, measured at the motor driver. Red under 6.6 V: stop and recharge. Yellow under 7.0 V: head home. No data while the track power switch is off.",
+      "title": "Batteries (V per cell)",
+      "description": "Both packs as volts per cell, so one set of limits fits both: traction is 2 cells, compute is 4. Red under 3.3 V: stop and recharge. Yellow under 3.5 V: head home. A pack that is switched off or not wired shows nothing.",
       "datasource": {
         "type": "prometheus",
         "uid": "fleet-prometheus"
@@ -884,11 +884,11 @@
               },
               {
                 "color": "yellow",
-                "value": 6.6
+                "value": 3.3
               },
               {
                 "color": "green",
-                "value": 7.0
+                "value": 3.5
               }
             ]
           },
@@ -904,7 +904,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
+        "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "area",
         "justifyMode": "auto"
@@ -915,8 +915,8 @@
             "type": "prometheus",
             "uid": "fleet-prometheus"
           },
-          "expr": "base_battery_volts and base_battery_present == 1",
-          "legendFormat": "traction pack",
+          "expr": "base_battery_cell_volts and on(pack) base_battery_present == 1",
+          "legendFormat": "{{pack}}",
           "refId": "A"
         }
       ]
@@ -924,8 +924,8 @@
     {
       "id": 15,
       "type": "timeseries",
-      "title": "Traction battery (V)",
-      "description": "Pack voltage over time. It sags while the tracks pull current and recovers when they stop. The lines mark low (7.0 V) and empty (6.6 V).",
+      "title": "Batteries over time (V per cell)",
+      "description": "A pack sags while it works and recovers when the load stops. The lines mark low (3.5 V) and empty (3.3 V). Full is 4.2 V.",
       "datasource": {
         "type": "prometheus",
         "uid": "fleet-prometheus"
@@ -954,8 +954,8 @@
             }
           },
           "decimals": 2,
-          "min": 6,
-          "max": 8.6,
+          "min": 3.0,
+          "max": 4.25,
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -965,11 +965,11 @@
               },
               {
                 "color": "yellow",
-                "value": 6.6
+                "value": 3.3
               },
               {
                 "color": "green",
-                "value": 7.0
+                "value": 3.5
               }
             ]
           }
@@ -992,8 +992,8 @@
             "type": "prometheus",
             "uid": "fleet-prometheus"
           },
-          "expr": "base_battery_volts and base_battery_present == 1",
-          "legendFormat": "traction pack",
+          "expr": "base_battery_cell_volts and on(pack) base_battery_present == 1",
+          "legendFormat": "{{pack}}",
           "refId": "A"
         }
       ]

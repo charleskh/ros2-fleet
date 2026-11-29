@@ -153,7 +153,7 @@ services:
 
   # --- Jetson (hyperion) ONLY: the base's battery and commanded speed, for Prometheus ---
   # The ESP32 publishes ROS topics and Prometheus reads HTTP, so this node sits between them and
-  # serves /battery and /cmd_vel on :9810/metrics.   docker compose up -d base-exporter
+  # serves both battery packs and /cmd_vel on :9810/metrics.   docker compose up -d base-exporter
   base-exporter:
     image: fleet-ros2:l4t
     network_mode: host                 # the graph, and :9810 for caliban's Prometheus
