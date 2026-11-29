@@ -105,6 +105,9 @@ services:
       # and the recordings dir so bags survive the container.
       - ./ros2_ws/rung4:/ros2_ws/rung4
       - ./ros2_ws/bags:/ros2_ws/bags
+      # The launch file from the repo, over the copy baked into the image, so a bridge or node
+      # setting can change without rebuilding the image.
+      - ./ros2_ws/src/bringup/launch/bringup.launch.py:/ros2_ws/install/bringup/share/bringup/launch/bringup.launch.py:ro
       - /tmp/argus_socket:/tmp/argus_socket   # host nvargus-daemon (CSI camera)
     devices:
       - /dev/video0:/dev/video0        # the IMX219 sensor node

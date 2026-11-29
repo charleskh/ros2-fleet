@@ -63,7 +63,12 @@ def generate_launch_description():
         package="foxglove_bridge",
         executable="foxglove_bridge",
         name="foxglove_bridge",
-        parameters=[{"best_effort_qos_topic_whitelist": [".*"]}],
+        # send_buffer_limit: when a viewer falls behind, drop frames past this many bytes waiting
+        # for it. The default is 10 MB, which over Wi-Fi meant several seconds of old video played
+        # back after every stall. 600 kB holds about a dozen driving frames or two annotated ones.
+        # A raw 2.8 MB frame never fits, so raw image topics no longer show in Foxglove: view
+        # /image_raw/compressed or /image_annotated/compressed.
+        parameters=[{"best_effort_qos_topic_whitelist": [".*"], "send_buffer_limit": 600000}],
         output="screen",
     )
 
