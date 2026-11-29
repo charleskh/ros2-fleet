@@ -63,6 +63,7 @@ ESP32's behalf, so the rest of the graph sees `/devastator_base` like any other 
 |---|---|---|
 | Node name | `devastator_base` | `base_node.cpp` |
 | Publishes | `/imu` (`sensor_msgs/Imu`), 50 Hz, best effort | `base_node.cpp` |
+| Publishes | `/battery` (`sensor_msgs/BatteryState`), 1 Hz, best effort | `base_node.cpp` |
 | Subscribes | `/cmd_vel` (`geometry_msgs/Twist`), best effort | `base_node.cpp` |
 | ROS domain | 10, chosen by the firmware, not by the agent | `ROS_DOMAIN` |
 | Transport | UART bridge port, 921600 baud | `AGENT_BAUD`, and the agent's `-b` |
@@ -76,6 +77,20 @@ ESP32's behalf, so the rest of the graph sees `/devastator_base` like any other 
 and a positive `angular.z` turns left. There are no encoders, so the node sets a share of battery
 voltage and does not control true speed. `MAX_LINEAR` and `MAX_ANGULAR` only decide which command
 means full allowed power, and are estimates until the tracks are measured in M5.
+
+**Battery.** The traction pack's voltage is read on GPIO1 through the 100k / 47k divider and
+published on `/battery` once a second. The divider sits after the track power switch, so with the
+switch off the message says the pack is not present. The percentage is a rough figure from resting
+voltage (6.6 V empty, 8.4 V full) and reads low while the tracks pull current. The console prints
+`LOW` under 7.0 V and `EMPTY` under 6.6 V. Nothing cuts the motors at low voltage yet: that waits
+until the reading has been checked against a multimeter.
+
+To calibrate, measure the pack with a multimeter, compare it with the console's `battery:` line,
+and set `BATT_TRIM` in `base_node.cpp` to multimeter divided by console. It is 1.0 until then.
+
+The `base-exporter` service on hyperion (`ros2_ws/base_exporter.py`) turns `/battery` and `/cmd_vel`
+into Prometheus metrics on `:9810`, which feed the three panels in the bottom row of the Grafana
+dashboard.
 
 **Stopping.** Power is cut on the ESP32 itself, with no ramp, when commands are older than
 300 ms or the agent is lost. After a lost link the node stays disarmed until the commander has
@@ -218,3 +233,7 @@ driven while the board resets.
   motors' 6 V rating. First floor driving, over Wi-Fi with the Ethernet cable out. Flashed in
   place on the robot through the UART bridge port, with no cable moved (see "Flashing on the
   robot").
+- 2026-11-29: battery voltage on `/battery`, with the exporter and dashboard panels. Built, and
+  the exporter passes its tests against fake messages, but **not flashed and not run on the
+  robot**. Unproven until then: the ADC reading itself, the `BatteryState` message leaving the
+  ESP32, and `BATT_TRIM`.

@@ -151,6 +151,23 @@ services:
         source /opt/ros/humble/setup.bash && exec python3 /image_relay.py --ros-args
         -r __node:=nav_relay -p image_topic:=image_raw -p scale:=0.5 -p jpeg_quality:=60
 
+  # --- Jetson (hyperion) ONLY: the base's battery and commanded speed, for Prometheus ---
+  # The ESP32 publishes ROS topics and Prometheus reads HTTP, so this node sits between them and
+  # serves /battery and /cmd_vel on :9810/metrics.   docker compose up -d base-exporter
+  base-exporter:
+    image: fleet-ros2:l4t
+    network_mode: host                 # the graph, and :9810 for caliban's Prometheus
+    ipc: host
+    restart: unless-stopped
+    environment:
+      - ROS_DOMAIN_ID=10
+      - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+    volumes:
+      - ./ros2_ws/base_exporter.py:/base_exporter.py:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - source /opt/ros/humble/setup.bash && exec python3 /base_exporter.py
+
   # --- Phase 2 M3: the micro-ROS agent, the bridge between the ESP32 and the ROS 2 graph ---
   # The ESP32 does not speak full DDS. It speaks a compact serial protocol (XRCE-DDS) to this
   # agent, and the agent creates the real DDS node on its behalf. Run it on whichever host has

@@ -1,13 +1,13 @@
 {
   "uid": "fleet-overview",
-  "title": "Fleet \u2014 Hyperion Perception (live robot)",
+  "title": "Fleet — Hyperion Perception (live robot)",
   "tags": [
     "fleet",
     "robotics",
     "m6"
   ],
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "editable": true,
   "refresh": "5s",
   "time": {
@@ -549,7 +549,7 @@
     {
       "id": 9,
       "type": "timeseries",
-      "title": "Thermal zones (\u00b0C)",
+      "title": "Thermal zones (°C)",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -668,7 +668,7 @@
     {
       "id": 11,
       "type": "stat",
-      "title": "Node liveness (kill-a-node \u2192 red)",
+      "title": "Node liveness (kill-a-node → red)",
       "description": "Per-target up/down. Kill a node and its tile flips red.",
       "datasource": {
         "type": "prometheus",
@@ -850,6 +850,215 @@
           "expr": "node_memory_MemAvailable_bytes",
           "legendFormat": "MemAvailable",
           "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Traction battery",
+      "description": "Two cell pack, measured at the motor driver. Red under 6.6 V: stop and recharge. Yellow under 7.0 V: head home. No data while the track power switch is off.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "fleet-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 6,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "volt",
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 6.6
+              },
+              {
+                "color": "green",
+                "value": 7.0
+              }
+            ]
+          },
+          "noValue": "off"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "fleet-prometheus"
+          },
+          "expr": "base_battery_volts and base_battery_present == 1",
+          "legendFormat": "traction pack",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Traction battery (V)",
+      "description": "Pack voltage over time. It sags while the tracks pull current and recovers when they stop. The lines mark low (7.0 V) and empty (6.6 V).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "fleet-prometheus"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 26,
+        "w": 9,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "volt",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "axisPlacement": "auto",
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "decimals": 2,
+          "min": 6,
+          "max": 8.6,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 6.6
+              },
+              {
+                "color": "green",
+                "value": 7.0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "fleet-prometheus"
+          },
+          "expr": "base_battery_volts and base_battery_present == 1",
+          "legendFormat": "traction pack",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Commanded speed",
+      "description": "What the commander is asking for on /cmd_vel. It is not measured speed: the tracks have no encoders.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "fleet-prometheus"
+      },
+      "gridPos": {
+        "x": 15,
+        "y": 26,
+        "w": 9,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "axisPlacement": "auto"
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "fleet-prometheus"
+          },
+          "expr": "base_cmd_linear_mps",
+          "legendFormat": "forward (m/s)",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "fleet-prometheus"
+          },
+          "expr": "base_cmd_angular_radps",
+          "legendFormat": "turn (rad/s)",
+          "refId": "B"
         }
       ]
     }

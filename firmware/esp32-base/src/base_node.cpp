@@ -1,7 +1,7 @@
 // micro-ROS node for the Devastator base (Phase 2, milestones 3 and 4).
 //
-// What it does: joins the ROS 2 graph as `devastator_base`, publishes the BNO055 on /imu, and
-// drives the two tracks from /cmd_vel. The tracks only turn while fresh commands keep arriving.
+// What it does: joins the ROS 2 graph as `devastator_base`, publishes the BNO055 on /imu and the
+// traction pack's voltage on /battery, and drives the two tracks from /cmd_vel. The tracks only turn while fresh commands keep arriving.
 // When they stop arriving, or the agent goes away, power is cut on the microcontroller itself,
 // because this has to work when the computer above it is the thing that failed.
 //
@@ -21,6 +21,7 @@
 #include <rclc/executor.h>
 #include <rmw_microros/rmw_microros.h>
 #include <sensor_msgs/msg/imu.h>
+#include <sensor_msgs/msg/battery_state.h>
 #include <geometry_msgs/msg/twist.h>
 #include "hal/usb_serial_jtag_ll.h"
 
@@ -53,6 +54,24 @@ constexpr uint32_t IMU_PERIOD_MS = 20;   // 50 Hz; the BNO055 fuses at 100 Hz
 constexpr uint32_t CMD_TIMEOUT_MS = 300; // dead man: a command older than this counts as "stop"
 constexpr float DEG_TO_RAD_F = 0.017453292f;
 
+// Traction pack voltage. A 100k / 47k divider from the motor driver's B+ terminal feeds GPIO1, so
+// the pin sees 0.32 of the pack: 2.69 V at a full 8.4 V. The divider sits after the track power
+// switch, so with the switch off this reads about zero and the pack is reported as not present.
+constexpr int PIN_BATT = 1;
+constexpr float BATT_DIVIDER = (100.0f + 47.0f) / 47.0f;
+// Trim for resistor tolerance and the ADC. Measure the pack with a multimeter, compare with the
+// console's figure, and set this to (multimeter / console). 1.0 means not yet calibrated.
+constexpr float BATT_TRIM = 1.0f;
+constexpr uint32_t BATT_SAMPLE_MS = 20;    // one ADC read per pass of this period
+constexpr float BATT_SMOOTHING = 0.05f;    // share of each new sample; settles in about a second
+constexpr uint32_t BATT_PERIOD_MS = 1000;  // publish at 1 Hz
+constexpr float BATT_PRESENT_V = 3.0f;     // below this the track switch is off or the wire is loose
+// A two cell lithium polymer pack. These are resting voltages; under load the pack sags, so the
+// percentage reads low while driving and recovers when the tracks stop.
+constexpr float BATT_FULL_V = 8.4f;
+constexpr float BATT_EMPTY_V = 6.6f;       // 3.3 V a cell: stop driving and recharge
+constexpr float BATT_LOW_V = 7.0f;         // 3.5 V a cell: head home
+
 Adafruit_BNO055 bno(55, 0x28, &Wire);
 bool imuOk = false;
 
@@ -60,13 +79,21 @@ rcl_allocator_t allocator;
 rclc_support_t support;
 rcl_node_t node;
 rcl_publisher_t imuPub;
+rcl_publisher_t battPub;
 rcl_subscription_t cmdSub;
 rcl_timer_t imuTimer;
+rcl_timer_t battTimer;
 rclc_executor_t executor;
 
 sensor_msgs__msg__Imu imuMsg;
+sensor_msgs__msg__BatteryState battMsg;
 geometry_msgs__msg__Twist cmdMsg;
 char frameId[] = "imu_link";
+// Every string in BatteryState gets a real buffer, even the empty one. A string with no buffer
+// goes out with length zero, and a valid string on the wire always carries its terminator.
+char battFrameId[] = "base_link";
+char battLocation[] = "traction";
+char battSerial[] = "";
 
 // The agent can start after the board, restart, or have its cable pulled. The node therefore
 // treats the connection as a state it keeps checking, not as something set up once in setup().
@@ -74,6 +101,10 @@ enum class Link { WaitingForAgent, AgentFound, Connected, Lost };
 Link agentLink = Link::WaitingForAgent;
 
 uint32_t imuSent = 0;
+uint32_t battSent = 0;
+uint32_t battFailed = 0;
+float battVolts = 0.0f;   // smoothed pack voltage
+bool battPrimed = false;  // false until the first sample seeds the filter
 uint32_t cmdSeen = 0;
 uint32_t lastCmdMs = 0;
 float cmdLinear = 0.0f;
@@ -117,6 +148,39 @@ void onImuTimer(rcl_timer_t* timer, int64_t /*lastCallNs*/) {
   if (rcl_publish(&imuPub, &imuMsg, nullptr) == RCL_RET_OK) imuSent++;
 }
 
+// One ADC read, folded into a running average. The read is calibrated by the chip's factory
+// values and takes well under a millisecond, so it is safe to do while the tracks have power.
+void sampleBattery() {
+  const float volts = analogReadMilliVolts(PIN_BATT) / 1000.0f * BATT_DIVIDER * BATT_TRIM;
+  if (!battPrimed) {
+    battVolts = volts;
+    battPrimed = true;
+  } else {
+    battVolts += BATT_SMOOTHING * (volts - battVolts);
+  }
+}
+
+// Runs on the executor every BATT_PERIOD_MS.
+void onBattTimer(rcl_timer_t* timer, int64_t /*lastCallNs*/) {
+  if (timer == nullptr || !battPrimed) return;
+
+  const int64_t now = rmw_uros_epoch_nanos();
+  battMsg.header.stamp.sec = static_cast<int32_t>(now / 1000000000LL);
+  battMsg.header.stamp.nanosec = static_cast<uint32_t>(now % 1000000000LL);
+
+  const bool present = battVolts >= BATT_PRESENT_V;
+  battMsg.present = present;
+  battMsg.voltage = battVolts;
+  battMsg.percentage =
+      present ? constrain((battVolts - BATT_EMPTY_V) / (BATT_FULL_V - BATT_EMPTY_V), 0.0f, 1.0f) : NAN;
+  const uint8_t discharging = sensor_msgs__msg__BatteryState__POWER_SUPPLY_STATUS_DISCHARGING;
+  const uint8_t unknown = sensor_msgs__msg__BatteryState__POWER_SUPPLY_STATUS_UNKNOWN;
+  battMsg.power_supply_status = present ? discharging : unknown;
+
+  if (rcl_publish(&battPub, &battMsg, nullptr) == RCL_RET_OK) battSent++;
+  else battFailed++;
+}
+
 // Runs on the executor for each /cmd_vel message. Milestone 3 only records it.
 void onCmdVel(const void* msgIn) {
   const auto* msg = static_cast<const geometry_msgs__msg__Twist*>(msgIn);
@@ -146,6 +210,10 @@ bool createEntities() {
                                       ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, Imu),
                                       "imu") != RCL_RET_OK)
     return false;
+  if (rclc_publisher_init_best_effort(&battPub, &node,
+                                      ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, BatteryState),
+                                      "battery") != RCL_RET_OK)
+    return false;
   if (rclc_subscription_init_best_effort(&cmdSub, &node,
                                          ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist),
                                          "cmd_vel") != RCL_RET_OK)
@@ -153,11 +221,15 @@ bool createEntities() {
   if (rclc_timer_init_default(&imuTimer, &support, RCL_MS_TO_NS(IMU_PERIOD_MS), onImuTimer) !=
       RCL_RET_OK)
     return false;
+  if (rclc_timer_init_default(&battTimer, &support, RCL_MS_TO_NS(BATT_PERIOD_MS), onBattTimer) !=
+      RCL_RET_OK)
+    return false;
 
-  // Two handles: the timer and the subscription.
+  // Three handles: the two timers and the subscription.
   executor = rclc_executor_get_zero_initialized_executor();
-  if (rclc_executor_init(&executor, &support.context, 2, &allocator) != RCL_RET_OK) return false;
+  if (rclc_executor_init(&executor, &support.context, 3, &allocator) != RCL_RET_OK) return false;
   if (rclc_executor_add_timer(&executor, &imuTimer) != RCL_RET_OK) return false;
+  if (rclc_executor_add_timer(&executor, &battTimer) != RCL_RET_OK) return false;
   if (rclc_executor_add_subscription(&executor, &cmdSub, &cmdMsg, &onCmdVel, ON_NEW_DATA) !=
       RCL_RET_OK)
     return false;
@@ -172,8 +244,10 @@ void destroyEntities() {
   (void)rmw_uros_set_context_entity_destroy_session_timeout(rmw, 0);
 
   (void)rcl_publisher_fini(&imuPub, &node);
+  (void)rcl_publisher_fini(&battPub, &node);
   (void)rcl_subscription_fini(&cmdSub, &node);
   (void)rcl_timer_fini(&imuTimer);
+  (void)rcl_timer_fini(&battTimer);
   (void)rclc_executor_fini(&executor);
   (void)rcl_node_fini(&node);
   (void)rclc_support_fini(&support);
@@ -293,6 +367,11 @@ void printStatus() {
           linkName(), imuOk ? "ok" : "MISSING", sys, gyro, accel, mag,
           static_cast<unsigned long>(imuSent), static_cast<unsigned long>(cmdSeen),
           cmdFresh ? "FRESH" : "stale", last, dutyLeft, dutyRight);
+  const char* battNote = battVolts < BATT_PRESENT_V ? "track power off"
+                         : battVolts < BATT_EMPTY_V ? "EMPTY, stop and recharge"
+                         : battVolts < BATT_LOW_V ? "LOW" : "ok";
+  logLine("battery: %.2f V %s | sent %lu, failed %lu", battVolts, battNote,
+          static_cast<unsigned long>(battSent), static_cast<unsigned long>(battFailed));
   if (agentLink == Link::Connected && !armed) logLine("HELD: release the control to re-arm");
 }
 
@@ -323,6 +402,25 @@ void setup() {
   imuMsg.header.frame_id.capacity = sizeof(frameId);
   // Covariances stay all zero, which the message definition reads as "unknown".
 
+  analogSetPinAttenuation(PIN_BATT, ADC_11db);  // full range, to about 3.1 V at the pin
+  battMsg.header.frame_id.data = battFrameId;
+  battMsg.header.frame_id.size = strlen(battFrameId);
+  battMsg.header.frame_id.capacity = sizeof(battFrameId);
+  battMsg.location.data = battLocation;
+  battMsg.location.size = strlen(battLocation);
+  battMsg.location.capacity = sizeof(battLocation);
+  battMsg.serial_number.data = battSerial;
+  battMsg.serial_number.size = strlen(battSerial);
+  battMsg.serial_number.capacity = sizeof(battSerial);
+  battMsg.power_supply_technology = sensor_msgs__msg__BatteryState__POWER_SUPPLY_TECHNOLOGY_LIPO;
+  battMsg.power_supply_health = sensor_msgs__msg__BatteryState__POWER_SUPPLY_HEALTH_UNKNOWN;
+  battMsg.design_capacity = 2.5f;  // amp hours, the OVONIC 2S 2500 mAh pack
+  // Not measured. The message definition asks for NaN in fields that are unknown.
+  battMsg.current = NAN;
+  battMsg.charge = NAN;
+  battMsg.capacity = NAN;
+  battMsg.temperature = NAN;
+
   Serial0.begin(AGENT_BAUD);
   set_microros_serial_transports(Serial0);
   logLine("devastator_base: tracks stopped, capped at %.0f%% power. Waiting for the micro-ROS agent.", DUTY_CAP);
@@ -334,7 +432,13 @@ void loop() {
   static uint32_t lastImuTryMs = 0;
   static uint8_t syncMisses = 0;
   static uint32_t lastDriveMs = 0;
+  static uint32_t lastBattMs = 0;
   const uint32_t nowMs = millis();
+
+  if (nowMs - lastBattMs >= BATT_SAMPLE_MS) {
+    lastBattMs = nowMs;
+    sampleBattery();
+  }
 
   switch (agentLink) {
     case Link::WaitingForAgent:
