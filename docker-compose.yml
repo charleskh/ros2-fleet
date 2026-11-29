@@ -110,6 +110,25 @@ services:
       - /dev/video0:/dev/video0        # the IMX219 sensor node
     entrypoint: ["/usr/local/bin/bringup-entrypoint.sh"]
 
+  # --- Jetson (hyperion) ONLY: a JPEG copy of the annotated image, for viewing over Wi-Fi ---
+  # A raw 720p frame is 2.8 MB, and Foxglove pulling it over Wi-Fi filled the link. This node
+  # republishes /image_annotated as /image_annotated/compressed at up to 15 fps. Start it beside
+  # bringup:  docker compose up -d image-relay
+  # It needs no GPU and no camera device, only the same graph and shared memory.
+  image-relay:
+    image: fleet-ros2:l4t
+    network_mode: host
+    ipc: host                          # reach the detector's raw frames over shared memory
+    restart: unless-stopped
+    environment:
+      - ROS_DOMAIN_ID=10
+      - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+    volumes:
+      - ./ros2_ws/image_relay.py:/image_relay.py:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - source /opt/ros/humble/setup.bash && exec python3 /image_relay.py
+
   # --- Phase 2 M3: the micro-ROS agent, the bridge between the ESP32 and the ROS 2 graph ---
   # The ESP32 does not speak full DDS. It speaks a compact serial protocol (XRCE-DDS) to this
   # agent, and the agent creates the real DDS node on its behalf. Run it on whichever host has
