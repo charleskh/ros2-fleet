@@ -129,6 +129,25 @@ services:
     command:
       - source /opt/ros/humble/setup.bash && exec python3 /image_relay.py
 
+  # The stream to drive by: straight from the camera, 640 x 360, about 10 kB a frame.
+  # It skips the detector, so it is younger than the annotated one and has no boxes.
+  #   docker compose up -d nav-relay      then view /image_raw/compressed
+  nav-relay:
+    image: fleet-ros2:l4t
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    environment:
+      - ROS_DOMAIN_ID=10
+      - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+    volumes:
+      - ./ros2_ws/image_relay.py:/image_relay.py:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        source /opt/ros/humble/setup.bash && exec python3 /image_relay.py --ros-args
+        -r __node:=nav_relay -p image_topic:=image_raw -p scale:=0.5 -p jpeg_quality:=60
+
   # --- Phase 2 M3: the micro-ROS agent, the bridge between the ESP32 and the ROS 2 graph ---
   # The ESP32 does not speak full DDS. It speaks a compact serial protocol (XRCE-DDS) to this
   # agent, and the agent creates the real DDS node on its behalf. Run it on whichever host has

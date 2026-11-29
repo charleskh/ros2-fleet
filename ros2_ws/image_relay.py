@@ -11,13 +11,30 @@ Runs on hyperion beside the camera graph, as the `image-relay` compose service. 
 raw topic over shared memory, so nothing raw crosses the network unless a viewer asks for it.
 In Foxglove, point the Image panel at /image_annotated/compressed.
 
-Parameters: max_fps (30, which passes every frame the detector makes), jpeg_quality (70), scale (1.0, for example 0.5 for 640 x 360).
+Two copies run on hyperion, as compose services:
+
+    image-relay   /image_annotated -> /image_annotated/compressed   full size, boxes drawn
+    nav-relay     /image_raw       -> /image_raw/compressed         640 x 360, for driving
+
+The driving stream skips the detector, so its frames are about 40 ms younger, and at 10 kB a
+frame it is the one to watch while steering.
+
+Parameters: image_topic, max_fps (30), jpeg_quality (70), scale (1.0; 0.5 gives 640 x 360).
+
+Two things here matter for delay, and both were measured on the Jetson:
+
+  - The JPEG goes into the message as an array.array, not bytes. rclpy checks a bytes value one
+    element at a time, which cost 7 ms for a 34 kB frame and far more for a full-size one. That
+    alone had this node using a whole core and falling behind.
+  - Both queues hold one frame. A viewer that falls behind gets the newest frame, not a backlog.
 """
+import array
+
 import cv2
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage, Image
 
 
@@ -30,10 +47,11 @@ class ImageRelay(Node):
         source = self.declare_parameter("image_topic", "image_annotated").value
 
         self.last_sent = 0.0
-        # Sensor QoS (best effort, keep last) on both sides: it matches the detector's publisher,
-        # and a late frame is dropped, not queued.
-        self.pub = self.create_publisher(CompressedImage, source + "/compressed", qos_profile_sensor_data)
-        self.sub = self.create_subscription(Image, source, self.on_image, qos_profile_sensor_data)
+        # Best effort matches the camera's and the detector's publishers. Depth 1 means a late
+        # frame is replaced, not queued.
+        newest_only = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=1)
+        self.pub = self.create_publisher(CompressedImage, source + "/compressed", newest_only)
+        self.sub = self.create_subscription(Image, source, self.on_image, newest_only)
         self.get_logger().info(
             f"{source} -> {source}/compressed, up to {self.max_fps:g} fps, JPEG quality {self.quality}, scale {self.scale:g}")
 
@@ -48,14 +66,14 @@ class ImageRelay(Node):
         frame = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.step)
         frame = frame[:, : msg.width * 3].reshape(msg.height, msg.width, 3)
         if self.scale != 1.0:
-            frame = cv2.resize(frame, None, fx=self.scale, fy=self.scale, interpolation=cv2.INTER_AREA)
+            frame = cv2.resize(frame, None, fx=self.scale, fy=self.scale, interpolation=cv2.INTER_AREA)  # 0.4 ms
         ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
         if not ok:
             return
         out = CompressedImage()
         out.header = msg.header          # keep the capture time, so latency can still be measured
         out.format = "jpeg"
-        out.data = jpeg.tobytes()
+        out.data = array.array("B", jpeg.tobytes())
         self.pub.publish(out)
         self.last_sent = now
 
