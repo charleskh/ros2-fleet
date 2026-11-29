@@ -6,6 +6,8 @@ Run from the repo root on caliban:
     docker compose run --rm ros2 python3 teleop_wasd.py
 
 Hold a key to drive, let go to stop. Space stops at once. 1 to 5 set the speed. Ctrl-C quits.
+Turning runs at 40% of the forward power, because a pivot at full power swings too far on one
+tap. Change it with --turn, for example --turn 0.25 for finer steering or --turn 1.0 for the lot.
 
 Why this exists beside teleop_twist_keyboard: that tool sends one message per key press, so the
 robot starts, the firmware's 300 ms dead man stops it while the keyboard waits to start repeating,
@@ -46,6 +48,7 @@ TAP_HOLD = 0.6       # s to keep driving after a first press, until repeats begi
 REPEAT_HOLD = 0.15   # s of silence that means "key released" once repeats are arriving
 REPEAT_GAP = 0.12    # s: two presses of one key closer than this are the keyboard repeating
 ZEROS_AFTER_STOP = 10  # explicit stop messages sent after a release, then the node goes quiet
+TURN_SHARE = 0.4     # turning uses this share of the forward power, so a tap is a small correction
 
 SPEEDS = {"1": 0.2, "2": 0.4, "3": 0.6, "4": 0.8, "5": 1.0}
 DEFAULT_SPEED = "3"
@@ -86,9 +89,12 @@ def read_keys(fd, timeout):
 def main():
     parser = argparse.ArgumentParser(description="WASD keyboard driving for the Devastator.")
     parser.add_argument("--topic", default="/cmd_vel")
+    parser.add_argument("--turn", type=float, default=TURN_SHARE,
+                        help="turning power as a share of forward power, 0.1 to 1.0; lower turns more gently")
     parser.add_argument("--tap", type=float, default=TAP_HOLD,
                         help="seconds one tap drives for; raise it if driving stutters at the start")
     args = parser.parse_args()
+    turn_share = min(1.0, max(0.1, args.turn))
 
     if not sys.stdin.isatty():
         sys.exit("teleop_wasd needs a keyboard: run it without -T, in a real terminal.")
@@ -151,7 +157,7 @@ def main():
             if active:
                 scale = SPEEDS[speed]
                 msg.linear.x = FULL_LINEAR * scale * active[1]
-                msg.angular.z = FULL_ANGULAR * scale * active[2]
+                msg.angular.z = FULL_ANGULAR * scale * turn_share * active[2]
                 pub.publish(msg)
             elif zeros_left:
                 zeros_left -= 1

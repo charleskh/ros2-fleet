@@ -95,6 +95,10 @@ being released, so the node infers it from silence: a single tap drives for 0.6 
 stops about 0.1 s after it is let go. Pass `--tap 0.8` if your keyboard waits longer than 0.6 s
 before it starts repeating.
 
+Turning runs at 40% of the forward power for the same speed key. At the 70% cap a full-power
+pivot swung too far on one tap. `--turn 0.25` steers more finely and `--turn 1.0` restores the
+full pivot. On speed 1 the turn asks for only 17% duty, which may hum without moving.
+
 The stock tool still works: `docker compose run --rm ros2 ros2 run teleop_twist_keyboard
 teleop_twist_keyboard`, on the keys I, J, L and comma. It sends one command per key press, so the
 first press stutters: the tracks start, the dead man stops them during the keyboard's repeat
