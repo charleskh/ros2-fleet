@@ -11,7 +11,7 @@ Runs on hyperion beside the camera graph, as the `image-relay` compose service. 
 raw topic over shared memory, so nothing raw crosses the network unless a viewer asks for it.
 In Foxglove, point the Image panel at /image_annotated/compressed.
 
-Parameters: max_fps (15), jpeg_quality (70), scale (1.0, for example 0.5 for 640 x 360).
+Parameters: max_fps (30, which passes every frame the detector makes), jpeg_quality (70), scale (1.0, for example 0.5 for 640 x 360).
 """
 import cv2
 import numpy as np
@@ -24,7 +24,7 @@ from sensor_msgs.msg import CompressedImage, Image
 class ImageRelay(Node):
     def __init__(self):
         super().__init__("image_relay")
-        self.max_fps = self.declare_parameter("max_fps", 15.0).value
+        self.max_fps = self.declare_parameter("max_fps", 30.0).value
         self.quality = int(self.declare_parameter("jpeg_quality", 70).value)
         self.scale = float(self.declare_parameter("scale", 1.0).value)
         source = self.declare_parameter("image_topic", "image_annotated").value
