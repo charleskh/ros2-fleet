@@ -168,9 +168,17 @@ driven while the board resets.
 - **A Wi-Fi hop hides the robot.** hyperion is on Wi-Fi (10.0.0.221) and the house has four radios
   on one network name. When it hopped between them the agent kept running but announced itself on
   loopback only, so caliban saw no node while hyperion still saw `/devastator_base` at 50 Hz.
-  Restarting the agent brings it back. The connection is now pinned to one radio with
-  `802-11-wireless.bssid`, and power save is off. If the node vanishes again, check
+  Restarting the agent brings it back. If the node vanishes again, check
   `journalctl -u wpa_supplicant | grep CTRL-EVENT-CONNECTED` on hyperion first.
+- **Do not pin hyperion to one mesh radio.** It was tried with `802-11-wireless.bssid` and lasted
+  40 minutes. The Orbi moved the Jetson to another radio anyway, the pin made it drop that link,
+  the pinned radio refused it, and the Realtek driver then faulted (`arm-smmu ... context fault`
+  and a `tx ring ext dump` in the kernel log). After that every join failed until a reboot. The
+  connection now has no pin, a fixed address (`ipv4.method manual`, 10.0.0.221) so a hop does not
+  re-request it, power save off, and `/etc/cron.d/wifi-rejoin` to retry when NetworkManager gives
+  up. Whether the ROS link survives a hop with the fixed address is not tested yet.
+- **`ssh hyperion` goes to the Wi-Fi address.** With Wi-Fi down and the cable in, use
+  `ssh -o HostName=10.0.0.64 hyperion`.
 - **Two USB-C sockets on the ESP32.** The agent talks over the UART one. On the native one the
   board shows up as "USB JTAG/serial debug unit" and the agent container fails to start.
 - **Opening the native console can reset the board,** depending on how the program sets the DTR and
