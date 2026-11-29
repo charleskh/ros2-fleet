@@ -76,7 +76,7 @@ station owns storage and dashboards, so Prometheus + Grafana never steal from th
 budget.
 
 ```
-   hyperion (vehicle, 10.0.0.64)                  caliban (ground station, 10.0.0.29)
+   hyperion (vehicle, 10.0.0.221)                 caliban (ground station, 10.0.0.30)
    └─ exporters.compose.yml                       └─ monitoring/docker-compose.yml
         detector /metrics    :9808  ◀──scrape───────  prometheus  :9090
         node-exporter        :9100  ◀──scrape──┘           │
@@ -106,8 +106,8 @@ exists at start — it never builds at runtime. View it live in Foxglove on the 
 
 ```bash
 docker compose -f monitoring/docker-compose.yml up -d
-#   Grafana    → http://10.0.0.29:3000   (dashboard: "Fleet — Hyperion Perception (live robot)")
-#   Prometheus → http://10.0.0.29:9090   (Status → Targets for up/down)
+#   Grafana    → http://10.0.0.30:3000   (dashboard: "Fleet — Hyperion Perception (live robot)")
+#   Prometheus → http://10.0.0.30:9090   (Status → Targets for up/down)
 ```
 
 **Vehicle exporters — on hyperion:**

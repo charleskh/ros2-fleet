@@ -8,7 +8,7 @@ Phase 1: the live robot exports metrics; a ground station scrapes and graphs the
 Two hosts, prod/fleet-shaped — the **vehicle only emits, the ground station scrapes**:
 
 ```
-   hyperion (vehicle, 10.0.0.64)              caliban (ground station, 10.0.0.29)
+   hyperion (vehicle, 10.0.0.221)             caliban (ground station, 10.0.0.30)
    └─ exporters.compose.yml                   └─ docker-compose.yml
         node-exporter        :9100  ◀──scrape──  prometheus  :9090
         jetson-exporter      :9809  ◀──scrape──┘      │
@@ -29,8 +29,8 @@ fallback for a quick look: run both composes on one host.)
 **Ground station — on caliban:**
 ```bash
 docker compose -f monitoring/docker-compose.yml up -d
-#   Grafana    → http://10.0.0.29:3000   (admin / admin on first login)
-#   Prometheus → http://10.0.0.29:9090   (Status → Targets for up/down)
+#   Grafana    → http://10.0.0.30:3000   (admin / admin on first login)
+#   Prometheus → http://10.0.0.30:9090   (Status → Targets for up/down)
 ```
 
 **Vehicle exporters — on hyperion:**

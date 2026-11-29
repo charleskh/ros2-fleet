@@ -28,11 +28,11 @@ docker compose -f monitoring/exporters.compose.yml up -d            # node + jet
 docker compose -f monitoring/docker-compose.yml up -d               # prometheus + grafana
 ```
 
-Confirm all four targets are green: **http://10.0.0.29:9090/targets** →
+Confirm all four targets are green: **http://10.0.0.30:9090/targets** →
 `prometheus`, `hyperion-node`, `jetson`, `detector` all UP.
 
-- Open **http://10.0.0.29:3000** → dashboard **"Fleet — Hyperion Perception (live robot)"**.
-  _(From the Mac, use the IP `10.0.0.29`, not the hostname.)_
+- Open **http://10.0.0.30:3000** → dashboard **"Fleet — Hyperion Perception (live robot)"**.
+  _(From the Mac, use the IP `10.0.0.30`, not the hostname.)_
 - Set the time range to **Last 15 minutes**, and let a few minutes of live data accumulate so the
   timeseries panels have shape (not a flat line).
 - Full-screen the browser, then capture the whole dashboard (all 13 panels). A full-page capture

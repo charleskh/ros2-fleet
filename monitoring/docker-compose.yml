@@ -1,4 +1,4 @@
-# Fleet monitoring — GROUND STATION stack (runs on caliban, the 10.0.0.29 workstation).
+# Fleet monitoring — GROUND STATION stack (runs on caliban, the 10.0.0.30 workstation).
 #
 # Topology (M6 Rung 0 decision — the prod/fleet-shaped fork):
 #   the VEHICLE (hyperion) only *emits* metrics (see exporters.compose.yml, run THERE);
@@ -7,8 +7,8 @@
 #
 # Bring up on caliban:
 #   docker compose -f monitoring/docker-compose.yml up -d
-#   Grafana  → http://10.0.0.29:3000   (admin / admin on first login)
-#   Prometheus → http://10.0.0.29:9090  (Status → Targets to see up/down)
+#   Grafana  → http://10.0.0.30:3000   (admin / admin on first login)
+#   Prometheus → http://10.0.0.30:9090  (Status → Targets to see up/down)
 #
 # The hyperion:9100 scrape target stays DOWN (red) until node-exporter is running on the
 # vehicle — that red→green flip is the first end-to-end proof the ground-station scrape works.
@@ -20,9 +20,9 @@ services:
     restart: unless-stopped
     # Resolve the vehicle's hostname to its LAN IP INSIDE the container. Prometheus uses
     # Docker's DNS, which doesn't know "hyperion"; without this the scrape config would have
-    # to hard-code 10.0.0.64. Keeps prometheus.yml readable and host-agnostic.
+    # to hard-code 10.0.0.221. Keeps prometheus.yml readable and host-agnostic.
     extra_hosts:
-      - "hyperion:10.0.0.64"
+      - "hyperion:10.0.0.221"
     volumes:
       # Mount the DIRECTORY, not the single file: an editor's atomic-rename swaps the file's inode,
       # and a single-file bind mount keeps pointing at the STALE inode (POST /-/reload then reads old

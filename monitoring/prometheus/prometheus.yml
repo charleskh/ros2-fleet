@@ -16,7 +16,7 @@ scrape_configs:
 
   # VEHICLE host metrics (node-exporter on hyperion). DOWN until exporters.compose.yml runs
   # on the Jetson — the red→green flip is Rung 0's end-to-end proof of the cross-host scrape.
-  # "hyperion" resolves via extra_hosts in docker-compose.yml → 10.0.0.64.
+  # "hyperion" resolves via extra_hosts in docker-compose.yml → 10.0.0.221.
   - job_name: hyperion-node
     static_configs:
       - targets: ["hyperion:9100"]
