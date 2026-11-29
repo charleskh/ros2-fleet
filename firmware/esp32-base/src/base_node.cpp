@@ -40,7 +40,7 @@ constexpr bool RIGHT_INVERT = false;
 // They are estimates until the tracks are measured in M5.
 constexpr float MAX_LINEAR = 0.5f;   // m/s on linear.x that asks for full allowed power
 constexpr float MAX_ANGULAR = 1.0f;  // rad/s on angular.z that asks for a full-power pivot
-constexpr float DUTY_CAP = 30.0f;    // percent of battery voltage; the bring-up speed cap
+constexpr float DUTY_CAP = 70.0f;    // percent of battery voltage: 5.9 V at a full 8.4 V pack, under the motors' 6 V rating
 constexpr float DUTY_MIN = 12.0f;    // percent; below this the tracks do not turn at all
 constexpr float RAMP_UP = 150.0f;    // percent per second when adding power
 constexpr float RAMP_DOWN = 600.0f;  // percent per second when easing off under command

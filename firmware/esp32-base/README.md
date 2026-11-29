@@ -33,7 +33,7 @@ Avoid: 43/44 (UART0, the micro-ROS link), 19/20 (native USB), 0/3/45/46 (strappi
 
 ## Ports
 
-- **Native USB port** (`303a:1001`): flashing and the serial console. Used by this firmware.
+- **Native USB port** (`303a:1001`): the serial console, and flashing with `pio run -t upload`.
 - **UART bridge port:** reserved for the micro-ROS transport to hyperion. It stays enumerated
   across MCU resets, which native USB does not.
 
@@ -67,7 +67,7 @@ ESP32's behalf, so the rest of the graph sees `/devastator_base` like any other 
 | ROS domain | 10, chosen by the firmware, not by the agent | `ROS_DOMAIN` |
 | Transport | UART bridge port, 921600 baud | `AGENT_BAUD`, and the agent's `-b` |
 | Dead man | a command older than 300 ms cuts power at once | `CMD_TIMEOUT_MS` |
-| Power cap | 30% of battery voltage, 12% minimum to turn at all | `DUTY_CAP`, `DUTY_MIN` |
+| Power cap | 70% of battery voltage, 12% minimum to turn at all | `DUTY_CAP`, `DUTY_MIN` |
 | Ramp | 150 %/s adding power, 600 %/s easing off | `RAMP_UP`, `RAMP_DOWN` |
 | Full-power command | 0.5 m/s forward, 1.0 rad/s turning | `MAX_LINEAR`, `MAX_ANGULAR` |
 | Re-arm | 500 ms of silence after a lost link | `REARM_QUIET_MS` |
@@ -115,6 +115,24 @@ agent: connected         | imu ok cal 3/3/3/3 sent 1200 | cmd_vel 44 seen, stale
 
 The node keeps checking the agent and rebuilds its ROS entities when the agent comes back, so the
 agent and the board can start in either order.
+
+**Flashing on the robot.** hyperion has no PlatformIO, and the native USB port is not plugged in
+once the robot is assembled. The UART bridge port can flash too, because its DTR and RTS lines
+reset the board into its loader. Build on caliban, then:
+
+```bash
+scp .pio/build/base_node/firmware.bin hyperion:/tmp/fw/firmware.bin
+ssh hyperion
+docker stop ros2-fleet-micro-ros-agent-1          # one program per serial port
+docker run --rm --device /dev/ttyACM0 -v /tmp/fw:/fw:ro --entrypoint python fleet-esptool:local \
+  -m esptool --chip esp32s3 -p /dev/ttyACM0 -b 460800 write-flash 0x10000 /fw/firmware.bin
+docker start ros2-fleet-micro-ros-agent-1
+```
+
+`fleet-esptool:local` is the jetson-exporter image with `pip install esptool` committed on top. It
+exists only on hyperion. This writes the application alone, so it is right only when the bootloader
+and partition table have not changed. Switch the track power off first: the motor pins are not
+driven while the board resets.
 
 **Build notes.**
 
@@ -184,3 +202,7 @@ agent and the board can start in either order.
   ethernet was pulled. The 30% cap held against a 9.35 m/s request. The re-arm interlock held the
   tracks at 0% for 16 s after an agent restart with the key still down, then armed on release.
   Not yet driven on the floor.
+- 2026-11-29: power cap raised from 30% to 70%. That is 5.9 V at a full 8.4 V pack, under the
+  motors' 6 V rating. First floor driving, over Wi-Fi with the Ethernet cable out. Flashed in
+  place on the robot through the UART bridge port, with no cable moved (see "Flashing on the
+  robot").
